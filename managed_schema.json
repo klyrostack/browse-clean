@@ -150,6 +150,30 @@
       "type": "string",
       "enum": ["standard", "strict"]
     },
+    "blockedScriptDomains": {
+      "title": "Managed Blocked Script & Tracker Domains",
+      "description": "List of third-party script, telemetry, and tracker domains blocked at the Chromium socket layer via declarativeNetRequest.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "blockedNavigationDomains": {
+      "title": "Managed Blocked Navigation Domains (Shadow-AI / Unapproved SaaS)",
+      "description": "List of unapproved SaaS, Shadow-AI, or high-risk domains blocked across top-level navigation, frames, and XHR via declarativeNetRequest.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "cspExemptDomains": {
+      "title": "Custom CSP Exception Domains",
+      "description": "List of trusted legacy or internal domains excluded from dynamic Content-Security-Policy header injection.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
     "whitelistedDomains": {
       "title": "Corporate Whitelisted Domains",
       "description": "List of domains exempt from decluttering (e.g. internal intranets).",
