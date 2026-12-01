@@ -110,6 +110,9 @@ BrowseClean natively integrates with `chrome.storage.managed` via [`managed_sche
 ### Supported Policy Keys
 
 * `whitelistedDomains`: Array of mandatory corporate intranet domains (e.g. `["corp.internal", "jira.company.com"]`) that are permanently exempt from filtering.
+* `blockedScriptDomains`: Array of custom third-party script, telemetry, and tracker domains compiled dynamically into socket-level DNR block rules.
+* `blockedNavigationDomains`: Array of Shadow-AI or unapproved SaaS domains blocked across top-level navigations, sub-frames, and API requests.
+* `cspExemptDomains`: Array of trusted legacy or internal domains excluded from dynamic Content-Security-Policy header injection.
 * `forcedLockedSettings`: Array of configuration keys that end-users are strictly prohibited from toggling.
 * Any standard module key (`blockCookies`, `blockNewsletters`, `blockChats`, `restoreScroll`, `stopAutoplay`, `blockNotifications`, `blockSurveys`, `unblurContent`, `unlockCopy`, `cleanUrls`, `blockAntiAdblock`, `blockLoginWalls`, `reclaimViewport`, `blockSessionSpies`, `auditLogging`, `antiTamperDlp`, `blockWebRtcLeak`, `blockPhishingSpoofs`, `clipboardDlp`, `declarativeSupplyChain`, `dynamicCspHardening`, `cspMode`) enforced by enterprise policy overrides local user preferences.
 
@@ -256,12 +259,14 @@ BrowseClean implements **Declarative Supply-Chain Defense & Dynamic CSP Hardenin
      - Smartlook (`||smartlook.com^`)
      - Inspectlet (`||inspectlet.com^`)
    - Blocks network traffic across all resource types (`script`, `xmlhttprequest`, `sub_frame`, `ping`, `other`) directly at the socket level. Network payloads are aborted before bytes ever enter the renderer process or execute in V8.
-   - Respects enterprise whitelists through dynamic `excludedInitiatorDomains`.
+   - Compiles IT-managed and custom `blockedScriptDomains` (rule IDs `3000+`) and `blockedNavigationDomains` (`main_frame`, `sub_frame`, `xmlhttprequest`, `ping`, `other`, rule IDs `4000+`) dynamically for Shadow-AI and unapproved SaaS enforcement.
+   - Respects enterprise whitelists through dynamic `excludedInitiatorDomains` and `excludedRequestDomains`.
 
 2. **Dynamic Content-Security-Policy (CSP) Header Hardening (`modifyHeaders`)**:
    - Injects declarative `Content-Security-Policy` response headers across HTTP and HTTPS web navigation responses via `modifyHeaders`:
      - **Standard Mode**: Appends `object-src 'none'; base-uri 'self'`, instantly neutralizing legacy Flash/plugin exploits and `<base>` tag hijacking attacks across any website.
      - **Strict Mode**: Appends `object-src 'none'; base-uri 'self'; require-trusted-types-for 'script'`, enforcing W3C Trusted Types to prevent DOM-based Cross-Site Scripting (XSS).
+   - Supports custom CSP exceptions via `cspExemptDomains` (`excludedRequestDomains`) for legacy internal portals and SSO endpoints.
    - Complies with W3C CSP Level 3 additive header evaluation: browsers enforce the intersection of all declared policies, guaranteeing that defense-in-depth is applied without stripping or breaking the target website's existing CSP.
 
 3. **Live Rules Auditor & Enterprise Governance**:
