@@ -33,6 +33,9 @@ const DEFAULT_SETTINGS = {
   declarativeSupplyChain: true,
   dynamicCspHardening: true,
   cspMode: 'standard',
+  blockedScriptDomains: [],
+  blockedNavigationDomains: [],
+  cspExemptDomains: [],
   whitelistedDomains: [],
   customSelectors: []
 };
@@ -86,13 +89,25 @@ function resolveEffectiveSettings(callback) {
 
         const effective = Object.assign({}, local, managedSettings);
 
-        // Union whitelisted domains if defined in both
-        if (Array.isArray(managedSettings.whitelistedDomains) && Array.isArray(local.whitelistedDomains)) {
-          effective.whitelistedDomains = Array.from(new Set([
-            ...managedSettings.whitelistedDomains,
-            ...local.whitelistedDomains
-          ]));
-        }
+        // Union array-based domain policies if defined in both managed and local storage
+        const unionDomainKeys = [
+          'whitelistedDomains',
+          'blockedScriptDomains',
+          'blockedNavigationDomains',
+          'cspExemptDomains'
+        ];
+        unionDomainKeys.forEach((key) => {
+          if (Array.isArray(managedSettings[key]) && Array.isArray(local[key])) {
+            effective[key] = Array.from(new Set([
+              ...managedSettings[key],
+              ...local[key]
+            ]));
+          } else if (Array.isArray(managedSettings[key])) {
+            effective[key] = Array.from(new Set(managedSettings[key]));
+          } else if (!Array.isArray(effective[key])) {
+            effective[key] = [];
+          }
+        });
 
         const lockedKeys = Array.isArray(managedSettings.forcedLockedSettings)
           ? managedSettings.forcedLockedSettings
@@ -145,29 +160,70 @@ const SUPPLY_CHAIN_BLOCK_PATTERNS = [
 ];
 
 const DNR_RULE_IDS = [2001, 2002, 2003, 2004, 2005, 2006, 2007, 2008, 2009, 2010, 2100];
+const CUSTOM_SCRIPT_RULE_BASE = 3000;
+const CUSTOM_NAV_RULE_BASE = 4000;
+const MAX_CUSTOM_DNR_RULES_PER_LIST = 500;
 
 let lastDnrPolicySignature = null;
+let dnrSyncQueue = Promise.resolve();
+
+function normalizeDnrDomain(raw) {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/^[a-z][a-z0-9+.-]*:\/\//, '')
+    .replace(/^\*\./, '')
+    .replace(/[/?#].*$/, '')
+    .replace(/:\d+$/, '')
+    .replace(/\.+$/, '');
+  if (!cleaned || cleaned.length > 253) return '';
+  if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/.test(cleaned)) {
+    return '';
+  }
+  return cleaned;
+}
+
+function normalizeDomainList(list, limit) {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of list) {
+    const domain = normalizeDnrDomain(item);
+    if (domain && !seen.has(domain)) {
+      seen.add(domain);
+      out.push(domain);
+      if (limit && out.length >= limit) break;
+    }
+  }
+  return out;
+}
 
 function syncDeclarativeSupplyChainRules(settings, whitelistedDomains, logPolicyChange) {
   if (!chrome.declarativeNetRequest || !chrome.declarativeNetRequest.updateDynamicRules) {
     return;
   }
 
-  const whitelist = Array.isArray(whitelistedDomains)
-    ? whitelistedDomains.filter(d => typeof d === 'string' && d.trim().length > 0)
-    : [];
+  const whitelist = normalizeDomainList(whitelistedDomains);
+  const blockedScripts = normalizeDomainList(settings.blockedScriptDomains, MAX_CUSTOM_DNR_RULES_PER_LIST);
+  const blockedNavs = normalizeDomainList(settings.blockedNavigationDomains, MAX_CUSTOM_DNR_RULES_PER_LIST);
+  const cspExempt = normalizeDomainList(settings.cspExemptDomains, MAX_CUSTOM_DNR_RULES_PER_LIST);
+
   const signature = JSON.stringify({
     supplyChain: !!settings.declarativeSupplyChain,
     csp: !!settings.dynamicCspHardening,
     cspMode: settings.cspMode || 'standard',
-    whitelist: whitelist.slice().sort()
+    whitelist: whitelist.slice().sort(),
+    blockedScripts: blockedScripts.slice().sort(),
+    blockedNavs: blockedNavs.slice().sort(),
+    cspExempt: cspExempt.slice().sort()
   });
   const rulesChanged = lastDnrPolicySignature !== null && lastDnrPolicySignature !== signature;
   lastDnrPolicySignature = signature;
 
   const newRules = [];
 
-  // 1. Supply-Chain Exfiltration & Skimmer Blocking Rules
+  // 1. Built-in Supply-Chain Exfiltration & Skimmer Blocking Rules (IDs 2001-2010)
   if (settings.declarativeSupplyChain) {
     for (const item of SUPPLY_CHAIN_BLOCK_PATTERNS) {
       const condition = {
@@ -186,18 +242,56 @@ function syncDeclarativeSupplyChainRules(settings, whitelistedDomains, logPolicy
     }
   }
 
-  // 2. Dynamic CSP Hardening (append object-src 'none'; base-uri 'self')
+  // 2. Managed / Custom Blocked Script & Tracker Domains (IDs 3000-3499)
+  blockedScripts.forEach((domain, idx) => {
+    const condition = {
+      urlFilter: `||${domain}^`,
+      resourceTypes: ['script', 'xmlhttprequest', 'sub_frame', 'ping', 'other']
+    };
+    if (whitelist.length > 0) {
+      condition.excludedInitiatorDomains = whitelist;
+    }
+    newRules.push({
+      id: CUSTOM_SCRIPT_RULE_BASE + idx,
+      priority: 2,
+      action: { type: 'block' },
+      condition: condition
+    });
+  });
+
+  // 3. Managed / Custom Blocked Navigation Domains - Shadow-AI / Unapproved SaaS (IDs 4000-4499)
+  blockedNavs.forEach((domain, idx) => {
+    const condition = {
+      urlFilter: `||${domain}^`,
+      resourceTypes: ['main_frame', 'sub_frame', 'xmlhttprequest', 'ping', 'other']
+    };
+    if (whitelist.length > 0) {
+      condition.excludedInitiatorDomains = whitelist;
+    }
+    newRules.push({
+      id: CUSTOM_NAV_RULE_BASE + idx,
+      priority: 3,
+      action: { type: 'block' },
+      condition: condition
+    });
+  });
+
+  // 4. Dynamic CSP Hardening (ID 2100) with Whitelist & Custom CSP Exceptions
   if (settings.dynamicCspHardening) {
     const cspValue = settings.cspMode === 'strict'
       ? "object-src 'none'; base-uri 'self'; require-trusted-types-for 'script'"
       : "object-src 'none'; base-uri 'self'";
 
+    const cspExclusions = Array.from(new Set([...whitelist, ...cspExempt]));
     const cspCondition = {
       urlFilter: '|http*',
       resourceTypes: ['main_frame', 'sub_frame']
     };
     if (whitelist.length > 0) {
       cspCondition.excludedInitiatorDomains = whitelist;
+    }
+    if (cspExclusions.length > 0) {
+      cspCondition.excludedRequestDomains = cspExclusions;
     }
 
     newRules.push({
@@ -217,24 +311,33 @@ function syncDeclarativeSupplyChainRules(settings, whitelistedDomains, logPolicy
     });
   }
 
-  chrome.declarativeNetRequest.updateDynamicRules({
-    removeRuleIds: DNR_RULE_IDS,
-    addRules: newRules
-  }, () => {
-    if (chrome.runtime.lastError) {
-      console.warn('[BrowseClean] declarativeNetRequest updateDynamicRules error:', chrome.runtime.lastError.message);
-      return;
-    }
+  dnrSyncQueue = dnrSyncQueue.then(() => new Promise((resolve) => {
+    chrome.declarativeNetRequest.getDynamicRules((existingRules) => {
+      const existingIds = Array.isArray(existingRules) ? existingRules.map(r => r.id) : [];
+      const removeRuleIds = Array.from(new Set([...DNR_RULE_IDS, ...existingIds]));
 
-    if (logPolicyChange && rulesChanged) {
-      appendAuditLogEntry({
-        domain: 'declarativeNetRequest',
-        category: 'supplyChain',
-        action: 'dnr_rules_synchronized',
-        details: `Synced ${newRules.length} DNR rules (SupplyChain=${!!settings.declarativeSupplyChain}, CSP=${settings.dynamicCspHardening ? (settings.cspMode || 'standard') : 'off'})`
+      chrome.declarativeNetRequest.updateDynamicRules({
+        removeRuleIds: removeRuleIds,
+        addRules: newRules
+      }, () => {
+        if (chrome.runtime.lastError) {
+          console.warn('[BrowseClean] declarativeNetRequest updateDynamicRules error:', chrome.runtime.lastError.message);
+          resolve();
+          return;
+        }
+
+        if (logPolicyChange && rulesChanged) {
+          appendAuditLogEntry({
+            domain: 'declarativeNetRequest',
+            category: 'supplyChain',
+            action: 'dnr_rules_synchronized',
+            details: `Synced ${newRules.length} DNR rules (Scripts=${blockedScripts.length}, NavBlocks=${blockedNavs.length}, CspExempt=${cspExempt.length}, CSP=${settings.dynamicCspHardening ? (settings.cspMode || 'standard') : 'off'})`
+          });
+        }
+        resolve();
       });
-    }
-  });
+    });
+  })).catch(() => {});
 }
 
 function enforceDeclarativeRules() {
@@ -246,17 +349,35 @@ function enforceDeclarativeRules() {
 // Optional debug hook in unpacked/developer builds to audit matched DNR wire blocks
 if (chrome.declarativeNetRequest && chrome.declarativeNetRequest.onRuleMatchedDebug) {
   chrome.declarativeNetRequest.onRuleMatchedDebug.addListener((info) => {
-    if (!info || !info.rule || !DNR_RULE_IDS.includes(info.rule.ruleId)) return;
+    const ruleId = info && info.rule ? info.rule.ruleId : null;
+    if (typeof ruleId !== 'number' || ruleId < 2001 || ruleId >= 5000) return;
+
     let host = 'network';
     try {
       host = new URL(info.request && info.request.url ? info.request.url : '').hostname || 'network';
     } catch (e) {}
-    const matched = SUPPLY_CHAIN_BLOCK_PATTERNS.find(p => p.id === info.rule.ruleId);
+
+    const matched = SUPPLY_CHAIN_BLOCK_PATTERNS.find(p => p.id === ruleId);
+    let action = 'wire_request_blocked';
+    let details = `DNR rule #${ruleId} enforced`;
+    if (ruleId === 2100) {
+      action = 'csp_header_enforced';
+      details = 'Dynamic CSP response header appended';
+    } else if (ruleId >= CUSTOM_NAV_RULE_BASE) {
+      action = 'navigation_domain_blocked';
+      details = `Blocked restricted navigation/SaaS domain (${host})`;
+    } else if (ruleId >= CUSTOM_SCRIPT_RULE_BASE) {
+      action = 'custom_script_blocked';
+      details = `Blocked managed script/tracker domain (${host})`;
+    } else if (matched) {
+      details = `Blocked ${matched.label} (${matched.pattern})`;
+    }
+
     appendAuditLogEntry({
       domain: host,
       category: 'supplyChain',
-      action: info.rule.ruleId === 2100 ? 'csp_header_enforced' : 'wire_request_blocked',
-      details: matched ? `Blocked ${matched.label} (${matched.pattern})` : `DNR rule #${info.rule.ruleId} enforced`
+      action: action,
+      details: details
     });
   });
 }
@@ -699,8 +820,8 @@ function appendAuditLogEntry(entry, callback) {
 // Telemetry, Audit Logging & Badge Synchronization
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.action === 'getEffectiveSettings') {
-    resolveEffectiveSettings((settings, lockedKeys, isManaged) => {
-      sendResponse({ settings, lockedKeys, isManaged });
+    resolveEffectiveSettings((settings, lockedKeys, isManaged, managedSettings) => {
+      sendResponse({ settings, lockedKeys, isManaged, managedSettings: managedSettings || {} });
     });
     return true;
   }
@@ -809,7 +930,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         'reclaimViewport', 'blockSessionSpies', 'auditLogging', 'antiTamperDlp',
         'blockWebRtcLeak', 'webRtcPolicyMode', 'blockPhishingSpoofs', 'clipboardDlp',
         'siemForwarding', 'siemEndpoint', 'siemAuthHeader', 'siemFormat', 'siemBatchSize',
-        'webAuthnAdminLock', 'declarativeSupplyChain', 'dynamicCspHardening', 'cspMode'
+        'webAuthnAdminLock', 'declarativeSupplyChain', 'dynamicCspHardening', 'cspMode',
+        'blockedScriptDomains', 'blockedNavigationDomains', 'cspExemptDomains'
       ];
       const payloadToHash = JSON.stringify({ settings, lockedKeys, isManaged });
       const policyHash = await computeSha256(payloadToHash);
@@ -1002,11 +1124,21 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
     chrome.declarativeNetRequest.getDynamicRules((rules) => {
       resolveEffectiveSettings((settings) => {
+        const list = rules || [];
+        const customScriptRuleCount = list.filter(r => r.id >= CUSTOM_SCRIPT_RULE_BASE && r.id < CUSTOM_NAV_RULE_BASE).length;
+        const blockedNavigationRuleCount = list.filter(r => r.id >= CUSTOM_NAV_RULE_BASE && r.id < 5000).length;
+        const builtinBlockRuleCount = list.filter(r => r.id >= 2001 && r.id <= 2010).length;
+        const cspExemptCount = normalizeDomainList(settings.cspExemptDomains, MAX_CUSTOM_DNR_RULES_PER_LIST).length;
+
         sendResponse({
           supported: true,
-          activeRuleCount: rules ? rules.length : 0,
-          rules: rules || [],
-          supplyChainBlocked: !!settings.declarativeSupplyChain,
+          activeRuleCount: list.length,
+          rules: list,
+          builtinBlockRuleCount: builtinBlockRuleCount,
+          customScriptRuleCount: customScriptRuleCount,
+          blockedNavigationRuleCount: blockedNavigationRuleCount,
+          cspExemptCount: cspExemptCount,
+          supplyChainBlocked: !!settings.declarativeSupplyChain || customScriptRuleCount > 0 || blockedNavigationRuleCount > 0,
           cspHardened: !!settings.dynamicCspHardening,
           cspMode: settings.cspMode || 'standard'
         });
