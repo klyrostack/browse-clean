@@ -721,6 +721,45 @@
           </div>
           <div id="dnrAuditResultBox" class="audit-verify-alert" style="display: none;"></div>
         </div>
+
+        <div class="pane-header" style="margin-top: 36px;">
+          <h1>Managed Custom DNR Rules &amp; Domain Blocklists</h1>
+          <p class="subtitle">Compile custom script blocklists, Shadow-AI / unapproved SaaS navigation blocks, and CSP exceptions directly into Chromium declarativeNetRequest rules (or enforce via GPO/MDM).</p>
+        </div>
+
+        <div class="card">
+          <div>
+            <span class="row-title">Blocked Script &amp; Tracker Domains</span>
+            <p class="row-desc" style="margin-bottom: 8px;">Blocks third-party scripts, XHR, beacons, and sub-frames from these domains at the socket layer.</p>
+            <div class="input-row">
+              <input type="text" id="blockedScriptInput" placeholder="e.g. telemetry.vendor.com, evil-cdn.net">
+              <button id="addBlockedScriptBtn" class="btn btn-primary">Add Script Block</button>
+            </div>
+            <ul id="blockedScriptUl" class="list"></ul>
+          </div>
+
+          <div style="border-top: 1px solid var(--border-subtle); padding-top: 14px;">
+            <span class="row-title">Blocked Navigation Domains (Shadow-AI / Unapproved SaaS)</span>
+            <p class="row-desc" style="margin-bottom: 8px;">Blocks top-level navigation, embeds, and API requests to unapproved external services.</p>
+            <div class="input-row">
+              <input type="text" id="blockedNavInput" placeholder="e.g. chatgpt.com, pastebin.com">
+              <button id="addBlockedNavBtn" class="btn btn-primary">Add Nav Block</button>
+            </div>
+            <ul id="blockedNavUl" class="list"></ul>
+          </div>
+
+          <div style="border-top: 1px solid var(--border-subtle); padding-top: 14px;">
+            <span class="row-title">Custom CSP Exception Domains</span>
+            <p class="row-desc" style="margin-bottom: 8px;">Excludes trusted legacy portals or SSO apps from dynamic Content-Security-Policy header injection.</p>
+            <div class="input-row">
+              <input type="text" id="cspExemptInput" placeholder="e.g. legacy-erp.corp.local">
+              <button id="addCspExemptBtn" class="btn btn-primary">Add CSP Exception</button>
+            </div>
+            <ul id="cspExemptUl" class="list"></ul>
+          </div>
+
+          <div id="customDnrAlertBox" class="audit-verify-alert" style="display: none;"></div>
+        </div>
       </section>
     </main>
   </div>
