@@ -82,6 +82,20 @@ document.addEventListener('DOMContentLoaded', () => {
   const auditDnrBtn = document.getElementById('auditDnrBtn');
   const dnrAuditResultBox = document.getElementById('dnrAuditResultBox');
 
+  const blockedScriptInput = document.getElementById('blockedScriptInput');
+  const addBlockedScriptBtn = document.getElementById('addBlockedScriptBtn');
+  const blockedScriptUl = document.getElementById('blockedScriptUl');
+
+  const blockedNavInput = document.getElementById('blockedNavInput');
+  const addBlockedNavBtn = document.getElementById('addBlockedNavBtn');
+  const blockedNavUl = document.getElementById('blockedNavUl');
+
+  const cspExemptInput = document.getElementById('cspExemptInput');
+  const addCspExemptBtn = document.getElementById('addCspExemptBtn');
+  const cspExemptUl = document.getElementById('cspExemptUl');
+
+  const customDnrAlertBox = document.getElementById('customDnrAlertBox');
+
   const webauthnSupportVal = document.getElementById('webauthnSupportVal');
   const webauthnEnrolledVal = document.getElementById('webauthnEnrolledVal');
   const webauthnSessionVal = document.getElementById('webauthnSessionVal');
@@ -100,6 +114,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   let lockedKeys = [];
   let isManaged = false;
+  let managedSettings = {};
 
   const optMap = {
     blockCookies: optCookies,
@@ -146,7 +161,8 @@ document.addEventListener('DOMContentLoaded', () => {
     'reclaimViewport', 'blockSessionSpies', 'auditLogging', 'antiTamperDlp',
     'blockWebRtcLeak', 'webRtcPolicyMode', 'blockPhishingSpoofs', 'clipboardDlp',
     'siemForwarding', 'siemEndpoint', 'siemAuthHeader', 'siemFormat', 'siemBatchSize',
-    'webAuthnAdminLock', 'declarativeSupplyChain', 'dynamicCspHardening', 'cspMode'
+    'webAuthnAdminLock', 'declarativeSupplyChain', 'dynamicCspHardening', 'cspMode',
+    'blockedScriptDomains', 'blockedNavigationDomains', 'cspExemptDomains'
   ];
 
   const whitelistInput = document.getElementById('whitelistInput');
@@ -193,6 +209,9 @@ document.addEventListener('DOMContentLoaded', () => {
     declarativeSupplyChain: true,
     dynamicCspHardening: true,
     cspMode: 'standard',
+    blockedScriptDomains: [],
+    blockedNavigationDomains: [],
+    cspExemptDomains: [],
     whitelistedDomains: [],
     customSelectors: []
   };
@@ -203,6 +222,7 @@ document.addEventListener('DOMContentLoaded', () => {
         currentSettings = Object.assign(currentSettings, res.settings);
         lockedKeys = res.lockedKeys || [];
         isManaged = !!res.isManaged;
+        managedSettings = res.managedSettings || {};
       }
 
       if (isManaged && enterpriseStatus) {
@@ -233,6 +253,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
       renderWhitelist();
       renderCustomRules();
+      renderCustomDnrLists();
 
       if (optWebRtcMode && currentSettings.webRtcPolicyMode) {
         optWebRtcMode.value = currentSettings.webRtcPolicyMode;
@@ -435,6 +456,170 @@ document.addEventListener('DOMContentLoaded', () => {
       renderWhitelist();
       whitelistInput.value = '';
     }
+  });
+
+  function normalizeDomainInput(raw) {
+    if (typeof raw !== 'string') return '';
+    const cleaned = raw
+      .trim()
+      .toLowerCase()
+      .replace(/^[a-z][a-z0-9+.-]*:\/\//, '')
+      .replace(/^\*\./, '')
+      .replace(/[/?#].*$/, '')
+      .replace(/:\d+$/, '')
+      .replace(/\.+$/, '');
+    if (!cleaned || cleaned.length > 253) return '';
+    if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/.test(cleaned)) {
+      return '';
+    }
+    return cleaned;
+  }
+
+  function showCustomDnrAlert(msg, type) {
+    if (!customDnrAlertBox) return;
+    customDnrAlertBox.style.display = 'block';
+    customDnrAlertBox.className = `audit-verify-alert ${type || 'info'}`;
+    customDnrAlertBox.textContent = msg;
+  }
+
+  const CUSTOM_DNR_LIST_CONFIGS = [
+    {
+      key: 'blockedScriptDomains',
+      inputEl: blockedScriptInput,
+      addBtn: addBlockedScriptBtn,
+      listEl: blockedScriptUl,
+      emptyText: 'No custom script/tracker domains blocked.',
+      label: 'Script Block'
+    },
+    {
+      key: 'blockedNavigationDomains',
+      inputEl: blockedNavInput,
+      addBtn: addBlockedNavBtn,
+      listEl: blockedNavUl,
+      emptyText: 'No Shadow-AI or unapproved SaaS domains blocked.',
+      label: 'Navigation Block'
+    },
+    {
+      key: 'cspExemptDomains',
+      inputEl: cspExemptInput,
+      addBtn: addCspExemptBtn,
+      listEl: cspExemptUl,
+      emptyText: 'No custom CSP exception domains configured.',
+      label: 'CSP Exception'
+    }
+  ];
+
+  function renderDomainListForConfig(cfg) {
+    if (!cfg.listEl) return;
+    cfg.listEl.innerHTML = '';
+
+    const items = Array.isArray(currentSettings[cfg.key]) ? currentSettings[cfg.key] : [];
+    const managedItems = Array.isArray(managedSettings[cfg.key])
+      ? managedSettings[cfg.key].map(normalizeDomainInput).filter(Boolean)
+      : [];
+    const keyLocked = lockedKeys.includes(cfg.key);
+
+    if (cfg.inputEl) cfg.inputEl.disabled = keyLocked;
+    if (cfg.addBtn) cfg.addBtn.disabled = keyLocked;
+
+    if (!items.length) {
+      const emptyLi = document.createElement('li');
+      emptyLi.className = 'list-item';
+      emptyLi.style.cssText = 'color: var(--text-muted); font-family: inherit;';
+      emptyLi.textContent = cfg.emptyText;
+      cfg.listEl.appendChild(emptyLi);
+      return;
+    }
+
+    items.forEach((domain) => {
+      const normalized = normalizeDomainInput(domain) || domain;
+      const isManagedEntry = isManaged && (keyLocked || managedItems.includes(normalized));
+
+      const li = document.createElement('li');
+      li.className = 'list-item';
+
+      const span = document.createElement('span');
+      span.textContent = normalized;
+
+      if (isManagedEntry) {
+        li.classList.add('managed-item');
+        const badge = document.createElement('span');
+        badge.className = 'badge-managed';
+        badge.textContent = 'Enforced';
+        span.appendChild(badge);
+      } else {
+        const delBtn = document.createElement('button');
+        delBtn.className = 'delete-btn';
+        delBtn.title = 'Remove';
+        delBtn.textContent = '×';
+        delBtn.addEventListener('click', async () => {
+          const authorized = await verifyAdminStepUp();
+          if (!authorized) return;
+          currentSettings[cfg.key] = (currentSettings[cfg.key] || []).filter(d => (normalizeDomainInput(d) || d) !== normalized);
+          saveSettings();
+          renderDomainListForConfig(cfg);
+          setTimeout(loadDeclarativeDiagnostics, 150);
+        });
+        li.appendChild(delBtn);
+      }
+
+      li.appendChild(span);
+      cfg.listEl.appendChild(li);
+    });
+  }
+
+  function renderCustomDnrLists() {
+    CUSTOM_DNR_LIST_CONFIGS.forEach(renderDomainListForConfig);
+  }
+
+  CUSTOM_DNR_LIST_CONFIGS.forEach((cfg) => {
+    if (!cfg.addBtn || !cfg.inputEl) return;
+    cfg.addBtn.addEventListener('click', async () => {
+      if (lockedKeys.includes(cfg.key)) return;
+      const rawEntries = cfg.inputEl.value.split(/[\s,]+/).filter(Boolean);
+      if (!rawEntries.length) return;
+
+      const validDomains = [];
+      const invalidEntries = [];
+      rawEntries.forEach((entry) => {
+        const domain = normalizeDomainInput(entry);
+        if (domain) {
+          validDomains.push(domain);
+        } else {
+          invalidEntries.push(entry);
+        }
+      });
+
+      if (invalidEntries.length) {
+        showCustomDnrAlert(`Invalid domain syntax skipped: ${invalidEntries.join(', ')}`, 'danger');
+      }
+      if (!validDomains.length) return;
+
+      const authorized = await verifyAdminStepUp();
+      if (!authorized) return;
+
+      if (!Array.isArray(currentSettings[cfg.key])) {
+        currentSettings[cfg.key] = [];
+      }
+      let addedCount = 0;
+      validDomains.forEach((domain) => {
+        if (!currentSettings[cfg.key].includes(domain)) {
+          currentSettings[cfg.key].push(domain);
+          addedCount++;
+        }
+      });
+
+      if (addedCount > 0) {
+        saveSettings();
+        renderDomainListForConfig(cfg);
+        cfg.inputEl.value = '';
+        showCustomDnrAlert(`Compiled ${addedCount} ${cfg.label} domain(s) into declarativeNetRequest rules.`, 'success');
+        setTimeout(loadDeclarativeDiagnostics, 150);
+      } else {
+        cfg.inputEl.value = '';
+        showCustomDnrAlert(`Domain(s) already present in ${cfg.label}.`, 'info');
+      }
+    });
   });
 
   // Custom Rules Manager
@@ -763,8 +948,21 @@ document.addEventListener('DOMContentLoaded', () => {
         regContent += `; Extension ID: ${extId}\r\n\r\n`;
         regContent += `[HKEY_LOCAL_MACHINE\\Software\\Policies\\Google\\Chrome\\3rdparty\\extensions\\${extId}\\policy]\r\n`;
 
+        const arrayDefaults = {
+          whitelistedDomains: ['internal.corp', 'jira.company.com'],
+          blockedScriptDomains: ['telemetry.untrusted-vendor.com'],
+          blockedNavigationDomains: ['shadow-ai.example.com'],
+          cspExemptDomains: ['legacy-erp.internal']
+        };
+        const deferredArraySections = [];
+
         schemaKeys.forEach(key => {
-          if (['webRtcPolicyMode', 'siemEndpoint', 'siemAuthHeader', 'siemFormat', 'cspMode'].includes(key)) {
+          if (Object.prototype.hasOwnProperty.call(arrayDefaults, key)) {
+            const list = (Array.isArray(currentSettings[key]) && currentSettings[key].length > 0)
+              ? currentSettings[key]
+              : arrayDefaults[key];
+            deferredArraySections.push({ key, list });
+          } else if (['webRtcPolicyMode', 'siemEndpoint', 'siemAuthHeader', 'siemFormat', 'cspMode'].includes(key)) {
             const val = (currentSettings[key] !== undefined) ? currentSettings[key] : (key === 'cspMode' ? 'standard' : '');
             regContent += `"${key}"="${val}"\r\n`;
           } else if (key === 'siemBatchSize') {
@@ -773,6 +971,13 @@ document.addEventListener('DOMContentLoaded', () => {
           } else {
             regContent += `"${key}"=dword:00000001\r\n`;
           }
+        });
+
+        deferredArraySections.forEach(({ key, list }) => {
+          regContent += `\r\n[HKEY_LOCAL_MACHINE\\Software\\Policies\\Google\\Chrome\\3rdparty\\extensions\\${extId}\\policy\\${key}]\r\n`;
+          list.forEach((item, idx) => {
+            regContent += `"${idx + 1}"="${String(item).replace(/"/g, '\\"')}"\r\n`;
+          });
         });
 
         const blob = new Blob([regContent], { type: 'text/plain;charset=utf-8' });
@@ -793,18 +998,29 @@ document.addEventListener('DOMContentLoaded', () => {
       chrome.runtime.sendMessage({ action: 'getEnterpriseDiagnostics' }, (res) => {
         const schemaKeys = (res && res.schemaKeys) ? res.schemaKeys : DEFAULT_SCHEMA_KEYS;
         const policyPayload = {};
+        const arrayFallbacks = {
+          blockedScriptDomains: ['telemetry.untrusted-vendor.com'],
+          blockedNavigationDomains: ['shadow-ai.example.com'],
+          cspExemptDomains: ['legacy-erp.internal']
+        };
         schemaKeys.forEach(k => {
-          if (k === 'cspMode') {
-            policyPayload[k] = 'standard';
+          if (Object.prototype.hasOwnProperty.call(arrayFallbacks, k)) {
+            policyPayload[k] = (Array.isArray(currentSettings[k]) && currentSettings[k].length > 0)
+              ? currentSettings[k]
+              : arrayFallbacks[k];
+          } else if (k === 'cspMode') {
+            policyPayload[k] = currentSettings[k] || 'standard';
           } else if (k === 'siemBatchSize') {
-            policyPayload[k] = 10;
+            policyPayload[k] = parseInt(currentSettings[k], 10) || 10;
           } else if (['siemEndpoint', 'siemAuthHeader', 'siemFormat', 'webRtcPolicyMode'].includes(k)) {
             policyPayload[k] = currentSettings[k] || '';
           } else {
             policyPayload[k] = true;
           }
         });
-        policyPayload.whitelistedDomains = ['internal.corp', 'jira.company.com'];
+        policyPayload.whitelistedDomains = (Array.isArray(currentSettings.whitelistedDomains) && currentSettings.whitelistedDomains.length > 0)
+          ? currentSettings.whitelistedDomains
+          : ['internal.corp', 'jira.company.com'];
         policyPayload.forcedLockedSettings = schemaKeys.slice(0, 10);
 
         const jsonStr = JSON.stringify(policyPayload, null, 2);
@@ -1369,21 +1585,39 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!dnrAuditResultBox) return;
 
         if (diag && diag.supported) {
+          const escapeHtml = (str) => String(str || '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+
           const ruleCount = diag.activeRuleCount || 0;
           const rules = diag.rules || [];
-          const blockRules = rules.filter(r => r.action && r.action.type === 'block');
+          const builtinCount = diag.builtinBlockRuleCount || 0;
+          const customScriptCount = diag.customScriptRuleCount || 0;
+          const navBlockCount = diag.blockedNavigationRuleCount || 0;
+          const cspExemptCount = diag.cspExemptCount || 0;
           const headerRules = rules.filter(r => r.action && r.action.type === 'modifyHeaders');
+
+          const describeRule = (r) => {
+            let scope = 'Built-in Supply-Chain';
+            if (r.id === 2100) scope = 'Dynamic CSP';
+            else if (r.id >= 4000) scope = 'Navigation/SaaS Block';
+            else if (r.id >= 3000) scope = 'Custom Script Block';
+            return `Rule #${r.id} (${scope}): ${escapeHtml(r.action.type.toUpperCase())} [${escapeHtml((r.condition && r.condition.urlFilter) || '*')}]`;
+          };
 
           dnrAuditResultBox.className = 'audit-verify-alert success';
           dnrAuditResultBox.innerHTML = `
             <strong>Declarative Net Request Engine Verified:</strong> ${ruleCount} dynamic rules enforced at socket layer.<br>
             <span style="font-size: 11px; opacity: 0.9;">
-              Supply-Chain Blocking Rules: <strong>${blockRules.length} patterns</strong> |
-              Dynamic CSP Header Rules: <strong>${headerRules.length} active</strong> |
-              Enforcement Profile: <strong>${diag.cspMode}</strong>
+              Built-in Skimmer Blocks: <strong>${builtinCount}</strong> |
+              Managed Script Blocks: <strong>${customScriptCount}</strong> |
+              Navigation/SaaS Blocks: <strong>${navBlockCount}</strong> |
+              CSP Rules: <strong>${headerRules.length}</strong> (${escapeHtml(diag.cspMode)}, ${cspExemptCount} exempt)
             </span>
-            <div style="margin-top: 8px; font-family: monospace; font-size: 11px; max-height: 120px; overflow-y: auto; background: rgba(0,0,0,0.3); padding: 6px; border-radius: 4px;">
-              ${rules.map(r => `Rule #${r.id}: ${r.action.type.toUpperCase()} [${r.condition.urlFilter || '*'}]`).join('<br>')}
+            <div style="margin-top: 8px; font-family: monospace; font-size: 11px; max-height: 140px; overflow-y: auto; background: rgba(0,0,0,0.3); padding: 6px; border-radius: 4px;">
+              ${rules.map(describeRule).join('<br>')}
             </div>
           `;
         } else {
