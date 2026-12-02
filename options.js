@@ -33,6 +33,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const optWebRtc = document.getElementById('opt-webrtc');
   const optPhishing = document.getElementById('opt-phishing');
   const optClipboardDlp = document.getElementById('opt-clipboard-dlp');
+  const optUploadPasteDlp = document.getElementById('opt-upload-paste-dlp');
+  const optDlpMode = document.getElementById('opt-dlp-mode');
   const optScroll = document.getElementById('opt-scroll');
   const optAutoplay = document.getElementById('opt-autoplay');
   const optSurveys = document.getElementById('opt-surveys');
@@ -96,6 +98,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
   const customDnrAlertBox = document.getElementById('customDnrAlertBox');
 
+  const dlpRegexInput = document.getElementById('dlpRegexInput');
+  const addDlpRegexBtn = document.getElementById('addDlpRegexBtn');
+  const dlpRegexUl = document.getElementById('dlpRegexUl');
+  const dlpRegexAlertBox = document.getElementById('dlpRegexAlertBox');
+
   const webauthnSupportVal = document.getElementById('webauthnSupportVal');
   const webauthnEnrolledVal = document.getElementById('webauthnEnrolledVal');
   const webauthnSessionVal = document.getElementById('webauthnSessionVal');
@@ -132,6 +139,7 @@ document.addEventListener('DOMContentLoaded', () => {
     blockWebRtcLeak: optWebRtc,
     blockPhishingSpoofs: optPhishing,
     clipboardDlp: optClipboardDlp,
+    uploadPasteDlp: optUploadPasteDlp,
     siemForwarding: optSiemForwarding,
     webAuthnAdminLock: optWebAuthnPam,
     declarativeSupplyChain: optDeclarativeSupplyChain,
@@ -149,6 +157,7 @@ document.addEventListener('DOMContentLoaded', () => {
     'blockWebRtcLeak',
     'blockPhishingSpoofs',
     'clipboardDlp',
+    'uploadPasteDlp',
     'declarativeSupplyChain',
     'dynamicCspHardening',
     'webAuthnAdminLock'
@@ -160,6 +169,7 @@ document.addEventListener('DOMContentLoaded', () => {
     'unlockCopy', 'cleanUrls', 'blockAntiAdblock', 'blockLoginWalls',
     'reclaimViewport', 'blockSessionSpies', 'auditLogging', 'antiTamperDlp',
     'blockWebRtcLeak', 'webRtcPolicyMode', 'blockPhishingSpoofs', 'clipboardDlp',
+    'uploadPasteDlp', 'dlpEnforcementMode', 'dlpCustomPatterns',
     'siemForwarding', 'siemEndpoint', 'siemAuthHeader', 'siemFormat', 'siemBatchSize',
     'webAuthnAdminLock', 'declarativeSupplyChain', 'dynamicCspHardening', 'cspMode',
     'blockedScriptDomains', 'blockedNavigationDomains', 'cspExemptDomains'
@@ -200,6 +210,9 @@ document.addEventListener('DOMContentLoaded', () => {
     webRtcPolicyMode: 'default_public_interface_only',
     blockPhishingSpoofs: true,
     clipboardDlp: true,
+    uploadPasteDlp: true,
+    dlpEnforcementMode: 'block',
+    dlpCustomPatterns: [],
     siemForwarding: false,
     siemEndpoint: '',
     siemAuthHeader: '',
@@ -254,6 +267,14 @@ document.addEventListener('DOMContentLoaded', () => {
       renderWhitelist();
       renderCustomRules();
       renderCustomDnrLists();
+      renderDlpRegexList();
+
+      if (optDlpMode && currentSettings.dlpEnforcementMode) {
+        optDlpMode.value = currentSettings.dlpEnforcementMode;
+        if (lockedKeys.includes('dlpEnforcementMode')) {
+          optDlpMode.disabled = true;
+        }
+      }
 
       if (optWebRtcMode && currentSettings.webRtcPolicyMode) {
         optWebRtcMode.value = currentSettings.webRtcPolicyMode;
@@ -340,6 +361,21 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     });
   });
+
+  if (optDlpMode) {
+    optDlpMode.addEventListener('change', async () => {
+      const prevMode = currentSettings.dlpEnforcementMode || 'block';
+      if (prevMode === 'block' && optDlpMode.value !== 'block') {
+        const authorized = await verifyAdminStepUp();
+        if (!authorized) {
+          optDlpMode.value = prevMode;
+          return;
+        }
+      }
+      currentSettings.dlpEnforcementMode = optDlpMode.value;
+      saveSettings();
+    });
+  }
 
   if (optCspMode) {
     optCspMode.addEventListener('change', async () => {
@@ -621,6 +657,119 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     });
   });
+
+  function validateDlpRegexInput(raw) {
+    if (typeof raw !== 'string') return '';
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.length > 512) return '';
+    try {
+      const slashMatch = trimmed.match(/^\/(.+)\/([a-z]*)$/i);
+      if (slashMatch) {
+        new RegExp(slashMatch[1], slashMatch[2].replace(/[gy]/g, '') || '');
+      } else {
+        new RegExp(trimmed, 'i');
+      }
+      return trimmed;
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function showDlpRegexAlert(msg, type) {
+    if (!dlpRegexAlertBox) return;
+    dlpRegexAlertBox.style.display = 'block';
+    dlpRegexAlertBox.className = `audit-verify-alert ${type || 'info'}`;
+    dlpRegexAlertBox.textContent = msg;
+  }
+
+  function renderDlpRegexList() {
+    if (!dlpRegexUl) return;
+    dlpRegexUl.innerHTML = '';
+    const items = Array.isArray(currentSettings.dlpCustomPatterns) ? currentSettings.dlpCustomPatterns : [];
+    const managedItems = Array.isArray(managedSettings.dlpCustomPatterns)
+      ? managedSettings.dlpCustomPatterns.filter(p => typeof p === 'string').map(p => p.trim())
+      : [];
+    const keyLocked = lockedKeys.includes('dlpCustomPatterns');
+
+    if (dlpRegexInput) dlpRegexInput.disabled = keyLocked;
+    if (addDlpRegexBtn) addDlpRegexBtn.disabled = keyLocked;
+
+    if (!items.length) {
+      const emptyLi = document.createElement('li');
+      emptyLi.className = 'list-item';
+      emptyLi.style.cssText = 'color: var(--text-muted); font-family: inherit;';
+      emptyLi.textContent = 'No custom DLP regex patterns configured (built-in secret & PII detectors active).';
+      dlpRegexUl.appendChild(emptyLi);
+      return;
+    }
+
+    items.forEach((pattern) => {
+      const cleanPattern = String(pattern || '').trim();
+      const isManagedEntry = isManaged && (keyLocked || managedItems.includes(cleanPattern));
+
+      const li = document.createElement('li');
+      li.className = 'list-item';
+
+      const code = document.createElement('code');
+      code.style.cssText = 'color: var(--accent-active);';
+      code.textContent = cleanPattern;
+
+      const wrap = document.createElement('div');
+      wrap.appendChild(code);
+
+      if (isManagedEntry) {
+        li.classList.add('managed-item');
+        const badge = document.createElement('span');
+        badge.className = 'badge-managed';
+        badge.textContent = 'Enforced';
+        wrap.appendChild(badge);
+      } else {
+        const delBtn = document.createElement('button');
+        delBtn.className = 'delete-btn';
+        delBtn.title = 'Remove';
+        delBtn.textContent = '×';
+        delBtn.addEventListener('click', async () => {
+          const authorized = await verifyAdminStepUp();
+          if (!authorized) return;
+          currentSettings.dlpCustomPatterns = (currentSettings.dlpCustomPatterns || []).filter(p => String(p).trim() !== cleanPattern);
+          saveSettings();
+          renderDlpRegexList();
+        });
+        li.appendChild(delBtn);
+      }
+
+      li.appendChild(wrap);
+      dlpRegexUl.appendChild(li);
+    });
+  }
+
+  if (addDlpRegexBtn && dlpRegexInput) {
+    addDlpRegexBtn.addEventListener('click', async () => {
+      if (lockedKeys.includes('dlpCustomPatterns')) return;
+      const validPattern = validateDlpRegexInput(dlpRegexInput.value);
+      if (!validPattern) {
+        showDlpRegexAlert('Invalid regular expression syntax or empty pattern (max 512 chars).', 'danger');
+        return;
+      }
+
+      const authorized = await verifyAdminStepUp();
+      if (!authorized) return;
+
+      if (!Array.isArray(currentSettings.dlpCustomPatterns)) {
+        currentSettings.dlpCustomPatterns = [];
+      }
+      if (!currentSettings.dlpCustomPatterns.includes(validPattern)) {
+        currentSettings.dlpCustomPatterns.push(validPattern);
+        saveSettings();
+        renderDlpRegexList();
+        dlpRegexInput.value = '';
+        showDlpRegexAlert('Custom DLP regex pattern added and enforced across active tabs.', 'success');
+      } else {
+        dlpRegexInput.value = '';
+        showDlpRegexAlert('Pattern already exists in DLP policy.', 'info');
+      }
+    });
+  }
 
   // Custom Rules Manager
   function renderCustomRules() {
@@ -952,7 +1101,8 @@ document.addEventListener('DOMContentLoaded', () => {
           whitelistedDomains: ['internal.corp', 'jira.company.com'],
           blockedScriptDomains: ['telemetry.untrusted-vendor.com'],
           blockedNavigationDomains: ['shadow-ai.example.com'],
-          cspExemptDomains: ['legacy-erp.internal']
+          cspExemptDomains: ['legacy-erp.internal'],
+          dlpCustomPatterns: ['CORP-SECRET-[0-9]{6}']
         };
         const deferredArraySections = [];
 
@@ -962,8 +1112,9 @@ document.addEventListener('DOMContentLoaded', () => {
               ? currentSettings[key]
               : arrayDefaults[key];
             deferredArraySections.push({ key, list });
-          } else if (['webRtcPolicyMode', 'siemEndpoint', 'siemAuthHeader', 'siemFormat', 'cspMode'].includes(key)) {
-            const val = (currentSettings[key] !== undefined) ? currentSettings[key] : (key === 'cspMode' ? 'standard' : '');
+          } else if (['webRtcPolicyMode', 'siemEndpoint', 'siemAuthHeader', 'siemFormat', 'cspMode', 'dlpEnforcementMode'].includes(key)) {
+            const fallback = key === 'cspMode' ? 'standard' : (key === 'dlpEnforcementMode' ? 'block' : '');
+            const val = (currentSettings[key] !== undefined) ? currentSettings[key] : fallback;
             regContent += `"${key}"="${val}"\r\n`;
           } else if (key === 'siemBatchSize') {
             const numVal = (parseInt(currentSettings[key], 10) || 10).toString(16).padStart(8, '0');
@@ -976,7 +1127,7 @@ document.addEventListener('DOMContentLoaded', () => {
         deferredArraySections.forEach(({ key, list }) => {
           regContent += `\r\n[HKEY_LOCAL_MACHINE\\Software\\Policies\\Google\\Chrome\\3rdparty\\extensions\\${extId}\\policy\\${key}]\r\n`;
           list.forEach((item, idx) => {
-            regContent += `"${idx + 1}"="${String(item).replace(/"/g, '\\"')}"\r\n`;
+            regContent += `"${idx + 1}"="${String(item).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"\r\n`;
           });
         });
 
@@ -1001,7 +1152,8 @@ document.addEventListener('DOMContentLoaded', () => {
         const arrayFallbacks = {
           blockedScriptDomains: ['telemetry.untrusted-vendor.com'],
           blockedNavigationDomains: ['shadow-ai.example.com'],
-          cspExemptDomains: ['legacy-erp.internal']
+          cspExemptDomains: ['legacy-erp.internal'],
+          dlpCustomPatterns: ['CORP-SECRET-[0-9]{6}']
         };
         schemaKeys.forEach(k => {
           if (Object.prototype.hasOwnProperty.call(arrayFallbacks, k)) {
@@ -1010,6 +1162,8 @@ document.addEventListener('DOMContentLoaded', () => {
               : arrayFallbacks[k];
           } else if (k === 'cspMode') {
             policyPayload[k] = currentSettings[k] || 'standard';
+          } else if (k === 'dlpEnforcementMode') {
+            policyPayload[k] = currentSettings[k] || 'block';
           } else if (k === 'siemBatchSize') {
             policyPayload[k] = parseInt(currentSettings[k], 10) || 10;
           } else if (['siemEndpoint', 'siemAuthHeader', 'siemFormat', 'webRtcPolicyMode'].includes(k)) {
