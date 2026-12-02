@@ -247,6 +247,26 @@
             </label>
           </div>
 
+          <div class="row" style="flex-direction: column; align-items: flex-start; gap: 8px;">
+            <div style="display: flex; justify-content: space-between; width: 100%; align-items: center;">
+              <div class="row-meta">
+                <span class="row-title">Shadow-AI &amp; Upload/Paste Exfiltration Guard (DLP)</span>
+                <span class="row-desc">Inspects pastes, form submissions, file-picker uploads, and drag-and-drop payloads on non-whitelisted domains for secrets, PII, and admin regexes, emitting formDlp SIEM alerts.</span>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="opt-upload-paste-dlp" checked>
+                <span class="slider"></span>
+              </label>
+            </div>
+            <div style="display: flex; align-items: center; gap: 12px; margin-top: 4px;">
+              <span style="font-size: 12px; color: var(--text-muted);">Enforcement Mode:</span>
+              <select id="opt-dlp-mode" class="select-input" style="background: #18181b; color: #e4e4e7; border: 1px solid var(--border-subtle); border-radius: 4px; padding: 4px 8px; font-size: 12px;">
+                <option value="block">Block &amp; Alert SIEM (Recommended)</option>
+                <option value="audit">Audit Only (Alert SIEM without Blocking)</option>
+              </select>
+            </div>
+          </div>
+
           <div class="row">
             <div class="row-meta">
               <span class="row-title">Scroll Lock Recovery</span>
@@ -759,6 +779,24 @@
           </div>
 
           <div id="customDnrAlertBox" class="audit-verify-alert" style="display: none;"></div>
+        </div>
+
+        <div class="pane-header" style="margin-top: 36px;">
+          <h1>Admin-Defined DLP Regex Patterns (Upload/Paste Guard)</h1>
+          <p class="subtitle">Custom regular expressions enforced across pastes, form posts, file-picker uploads, and drag-and-drop on non-whitelisted sites (or pushed via managed_schema.json).</p>
+        </div>
+
+        <div class="card">
+          <div>
+            <span class="row-title">Custom Secret &amp; Confidential Identifier Regexes</span>
+            <p class="row-desc" style="margin-bottom: 8px;">Supports raw JS patterns (e.g. <code>CORP-SECRET-[0-9]{6}</code>) or <code>/pattern/flags</code> syntax.</p>
+            <div class="input-row">
+              <input type="text" id="dlpRegexInput" placeholder="e.g. CORP-SECRET-[0-9]{6} or /INTERNAL_KEY_[A-Z0-9]{12}/i">
+              <button id="addDlpRegexBtn" class="btn btn-primary">Add Regex Rule</button>
+            </div>
+            <ul id="dlpRegexUl" class="list"></ul>
+          </div>
+          <div id="dlpRegexAlertBox" class="audit-verify-alert" style="display: none;"></div>
         </div>
       </section>
     </main>
