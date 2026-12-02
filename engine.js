@@ -53,6 +53,9 @@
     blockWebRtcLeak: true,
     blockPhishingSpoofs: true,
     clipboardDlp: true,
+    uploadPasteDlp: true,
+    dlpEnforcementMode: 'block',
+    dlpCustomPatterns: [],
     whitelistedDomains: [],
     customSelectors: []
   };
@@ -307,11 +310,13 @@
   function logIntervention(category, action, details) {
     if (!config.auditLogging) return;
     const key = `${category}:${action}:${details || ''}`;
-    if (lastLoggedEntries.has(key)) return;
-    lastLoggedEntries.add(key);
+    if (category !== 'formDlp') {
+      if (lastLoggedEntries.has(key)) return;
+      lastLoggedEntries.add(key);
 
-    if (lastLoggedEntries.size > 200) {
-      lastLoggedEntries.clear();
+      if (lastLoggedEntries.size > 200) {
+        lastLoggedEntries.clear();
+      }
     }
 
     try {
@@ -808,13 +813,332 @@
    */
   const ZERO_WIDTH_REGEX = /[\u200B\u200C\u200D\uFEFF\u2060\u180E\u200E\u200F\u202A-\u202E]/g;
 
-  const SENSITIVE_TOKEN_PATTERNS = [
-    /\bAKIA[0-9A-Z]{16}\b/,
-    /\bgh[pousr]_[A-Za-z0-9_]{36,}\b/,
-    /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
-    /\bsk-[a-zA-Z0-9_-]{32,}\b/,
-    /\bBearer\s+[a-zA-Z0-9_\-\.]{40,}\b/
+  const BUILTIN_DLP_DETECTORS = [
+    { label: 'AWS Access Key', regex: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/ },
+    { label: 'GitHub Token', regex: /\bgh[pousr]_[A-Za-z0-9_]{36,}\b/ },
+    { label: 'AI / API Secret Key', regex: /\bsk-(?:proj-|ant-)?[a-zA-Z0-9_-]{20,}\b/ },
+    { label: 'Google API Key', regex: /\bAIza[0-9A-Za-z\-_]{35}\b/ },
+    { label: 'Slack Token', regex: /\bxox[baprs]-[0-9A-Za-z-]{10,}\b/ },
+    { label: 'Stripe Live Key', regex: /\b(?:sk|rk)_live_[0-9a-zA-Z]{24,}\b/ },
+    { label: 'PEM Private Key', regex: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----/ },
+    { label: 'Bearer Token', regex: /\bBearer\s+[a-zA-Z0-9_\-\.]{40,}\b/ },
+    { label: 'JWT Token', regex: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/ },
+    { label: 'Database Credentials URI', regex: /\b(?:postgres|postgresql|mysql|mongodb(?:\+srv)?|redis):\/\/[^:\s]+:[^@\s]+@[^\s]+/i },
+    { label: 'US SSN (PII)', regex: /\b(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b/ }
   ];
+
+  const CARD_CANDIDATE_REGEX = /\b(?:\d[ -]*?){13,19}\b/g;
+  const HIGH_RISK_FILENAME_REGEX = /(?:^|\/)(?:\.env(?:\..+)?|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|credentials\.json|service-account[^/]*\.json|.*secrets.*\.(?:json|ya?ml|env|txt)|[^/]+\.(?:pem|key|p12|pfx|kdbx)|\.npmrc|\.pypirc|\.netrc)$/i;
+  const SCANNABLE_EXT_REGEX = /\.(?:txt|csv|tsv|json|ya?ml|xml|sql|log|md|ini|conf|cfg|properties|env|js|ts|py|sh|rb|go|java|cs|php|html?|pem|key)$/i;
+
+  let cachedCustomPatternSig = '';
+  let cachedCustomRegexes = [];
+
+  function isWhitelistedHost() {
+    if (!currentHostname || !Array.isArray(config.whitelistedDomains)) return false;
+    return config.whitelistedDomains.some((d) => {
+      if (typeof d !== 'string') return false;
+      const clean = d.trim().toLowerCase();
+      if (!clean) return false;
+      return currentHostname === clean || currentHostname.endsWith('.' + clean);
+    });
+  }
+
+  function isLuhnValid(digits) {
+    if (digits.length < 13 || digits.length > 19) return false;
+    let sum = 0;
+    let alternate = false;
+    for (let i = digits.length - 1; i >= 0; i--) {
+      let n = parseInt(digits[i], 10);
+      if (Number.isNaN(n)) return false;
+      if (alternate) {
+        n *= 2;
+        if (n > 9) n -= 9;
+      }
+      sum += n;
+      alternate = !alternate;
+    }
+    return sum % 10 === 0;
+  }
+
+  function getCompiledCustomDlpRegexes() {
+    const rawList = Array.isArray(config.dlpCustomPatterns) ? config.dlpCustomPatterns : [];
+    const sig = JSON.stringify(rawList);
+    if (sig === cachedCustomPatternSig) return cachedCustomRegexes;
+
+    cachedCustomPatternSig = sig;
+    cachedCustomRegexes = [];
+
+    rawList.forEach((raw, idx) => {
+      if (typeof raw !== 'string') return;
+      const trimmed = raw.trim();
+      if (!trimmed || trimmed.length > 512) return;
+      try {
+        let pattern = trimmed;
+        let flags = 'i';
+        const slashMatch = trimmed.match(/^\/(.+)\/([a-z]*)$/i);
+        if (slashMatch) {
+          pattern = slashMatch[1];
+          flags = slashMatch[2].replace(/[gy]/g, '') || '';
+        }
+        cachedCustomRegexes.push({
+          label: `Custom Policy Regex #${idx + 1}`,
+          regex: new RegExp(pattern, flags)
+        });
+      } catch (e) {}
+    });
+
+    return cachedCustomRegexes;
+  }
+
+  function inspectPayloadForSecrets(text) {
+    if (typeof text !== 'string' || !text) return null;
+    const sample = text.length > 524288 ? text.slice(0, 524288) : text;
+
+    for (const detector of BUILTIN_DLP_DETECTORS) {
+      if (detector.regex.test(sample)) {
+        return detector.label;
+      }
+    }
+
+    CARD_CANDIDATE_REGEX.lastIndex = 0;
+    let match;
+    while ((match = CARD_CANDIDATE_REGEX.exec(sample)) !== null) {
+      const digits = match[0].replace(/\D/g, '');
+      if (isLuhnValid(digits)) {
+        return 'Payment Card (PCI)';
+      }
+    }
+
+    const customList = getCompiledCustomDlpRegexes();
+    for (const custom of customList) {
+      if (custom.regex.test(sample)) {
+        return custom.label;
+      }
+    }
+
+    return null;
+  }
+
+  function showDlpToast(title, detail, isBlocked) {
+    try {
+      const existing = document.getElementById('browseclean-dlp-toast');
+      if (existing) existing.remove();
+
+      const toast = document.createElement('div');
+      toast.id = 'browseclean-dlp-toast';
+      toast.style.cssText = [
+        'position:fixed',
+        'bottom:20px',
+        'right:20px',
+        'z-index:2147483647',
+        'max-width:360px',
+        'background:#121215',
+        'color:#f4f4f5',
+        `border:1px solid ${isBlocked ? '#ef4444' : '#f59e0b'}`,
+        `border-left:4px solid ${isBlocked ? '#ef4444' : '#f59e0b'}`,
+        'border-radius:8px',
+        'padding:12px 14px',
+        'font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif',
+        'font-size:12px',
+        'line-height:1.45',
+        'box-shadow:0 12px 28px rgba(0,0,0,0.45)'
+      ].join(';');
+
+      const heading = document.createElement('div');
+      heading.style.cssText = `font-weight:700;margin-bottom:4px;color:${isBlocked ? '#fca5a5' : '#fcd34d'};`;
+      heading.textContent = title;
+
+      const body = document.createElement('div');
+      body.style.cssText = 'color:#d4d4d8;';
+      body.textContent = detail;
+
+      toast.appendChild(heading);
+      toast.appendChild(body);
+      (document.body || document.documentElement).appendChild(toast);
+      setTimeout(() => {
+        if (toast.parentNode) toast.parentNode.removeChild(toast);
+      }, 5000);
+    } catch (e) {}
+  }
+
+  function handleDlpDetection(vector, matchLabel, extraInfo) {
+    const mode = config.dlpEnforcementMode === 'audit' ? 'audit' : 'block';
+    const isBlocked = mode === 'block';
+    const action = `${vector}_secret_${isBlocked ? 'blocked' : 'audited'}`;
+    const details = `${matchLabel} detected during ${vector.replace(/_/g, ' ')}${extraInfo ? ` (${extraInfo})` : ''}`;
+
+    if (isBlocked) {
+      blockedCount++;
+      syncStats();
+    }
+    logIntervention('formDlp', action, details);
+    showDlpToast(
+      isBlocked ? 'BrowseClean DLP: Exfiltration Blocked' : 'BrowseClean DLP: Exfiltration Audited',
+      `${matchLabel} flagged on ${currentHostname || 'this site'}${extraInfo ? ` (${extraInfo})` : ''}.`,
+      isBlocked
+    );
+    return isBlocked;
+  }
+
+  function isScannableTextFile(file) {
+    if (!file) return false;
+    if (file.type && (file.type.startsWith('text/') || file.type === 'application/json' || file.type === 'application/xml' || file.type === 'application/javascript')) {
+      return true;
+    }
+    return SCANNABLE_EXT_REGEX.test(file.name || '');
+  }
+
+  function inspectFileListSyncAndAsync(fileList, vector, onAsyncViolation) {
+    if (!fileList || !fileList.length) return false;
+    for (let i = 0; i < fileList.length; i++) {
+      const file = fileList[i];
+      if (!file) continue;
+      const name = file.name || 'unnamed_file';
+      if (HIGH_RISK_FILENAME_REGEX.test(name)) {
+        return handleDlpDetection(vector, 'High-Risk Credential File', name);
+      }
+      if (isScannableTextFile(file) && file.size <= 5 * 1024 * 1024 && typeof file.slice === 'function') {
+        file.slice(0, 524288).text().then((content) => {
+          if (!isCleanActive || !config.uploadPasteDlp || isWhitelistedHost()) return;
+          const matchLabel = inspectPayloadForSecrets(content);
+          if (matchLabel) {
+            const shouldBlock = handleDlpDetection(vector, matchLabel, name);
+            if (shouldBlock && typeof onAsyncViolation === 'function') {
+              onAsyncViolation(file, matchLabel);
+            }
+          }
+        }).catch(() => {});
+      }
+    }
+    return false;
+  }
+
+  let exfiltrationDlpAttached = false;
+  function attachExfiltrationDlp() {
+    if (exfiltrationDlpAttached) return;
+    exfiltrationDlpAttached = true;
+
+    // 1. Paste inspection (text + pasted files)
+    document.addEventListener('paste', (e) => {
+      if (!isCleanActive || !config.uploadPasteDlp || isWhitelistedHost()) return;
+      const dt = e.clipboardData;
+      if (!dt) return;
+
+      const text = dt.getData('text/plain') || dt.getData('text/html') || '';
+      const matchLabel = inspectPayloadForSecrets(text);
+      if (matchLabel) {
+        const shouldBlock = handleDlpDetection('paste', matchLabel);
+        if (shouldBlock) {
+          e.stopImmediatePropagation();
+          e.preventDefault();
+          return;
+        }
+      }
+
+      if (dt.files && dt.files.length > 0) {
+        const syncBlocked = inspectFileListSyncAndAsync(dt.files, 'paste');
+        if (syncBlocked) {
+          e.stopImmediatePropagation();
+          e.preventDefault();
+        }
+      }
+    }, true);
+
+    // 2. Form submission inspection (text inputs, textareas, and attached file inputs)
+    document.addEventListener('submit', (e) => {
+      if (!isCleanActive || !config.uploadPasteDlp || isWhitelistedHost()) return;
+      const form = e.target;
+      if (!form || !form.querySelectorAll) return;
+
+      const fileInputs = form.querySelectorAll('input[type="file"]');
+      for (const fi of fileInputs) {
+        if (fi.dataset.bcDlpFlagged === 'true' && config.dlpEnforcementMode !== 'audit') {
+          fi.value = '';
+          e.stopImmediatePropagation();
+          e.preventDefault();
+          handleDlpDetection('form_post', 'Flagged Sensitive File Upload');
+          return;
+        }
+        if (fi.files && fi.files.length > 0) {
+          for (let i = 0; i < fi.files.length; i++) {
+            const fname = fi.files[i].name || '';
+            if (HIGH_RISK_FILENAME_REGEX.test(fname)) {
+              const shouldBlock = handleDlpDetection('form_post', 'High-Risk Credential File', fname);
+              if (shouldBlock) {
+                fi.value = '';
+                e.stopImmediatePropagation();
+                e.preventDefault();
+                return;
+              }
+            }
+          }
+        }
+      }
+
+      const fields = form.querySelectorAll('textarea, input:not([type="password"]):not([type="file"]):not([type="hidden"])');
+      for (const field of fields) {
+        const val = field.value || '';
+        const matchLabel = inspectPayloadForSecrets(val);
+        if (matchLabel) {
+          const fieldName = field.name || field.id || field.tagName.toLowerCase();
+          const shouldBlock = handleDlpDetection('form_post', matchLabel, fieldName);
+          if (shouldBlock) {
+            e.stopImmediatePropagation();
+            e.preventDefault();
+            return;
+          }
+        }
+      }
+    }, true);
+
+    // 3. File-picker upload inspection (<input type="file">)
+    document.addEventListener('change', (e) => {
+      if (!isCleanActive || !config.uploadPasteDlp || isWhitelistedHost()) return;
+      const target = e.target;
+      if (!target || target.tagName !== 'INPUT' || target.type !== 'file') return;
+
+      delete target.dataset.bcDlpFlagged;
+      if (!target.files || !target.files.length) return;
+
+      const syncBlocked = inspectFileListSyncAndAsync(target.files, 'file_upload', () => {
+        target.dataset.bcDlpFlagged = 'true';
+        try { target.value = ''; } catch (err) {}
+      });
+      if (syncBlocked) {
+        target.dataset.bcDlpFlagged = 'true';
+        try { target.value = ''; } catch (err) {}
+        e.stopImmediatePropagation();
+        e.preventDefault();
+      }
+    }, true);
+
+    // 4. Drag-and-drop payload and file inspection
+    document.addEventListener('drop', (e) => {
+      if (!isCleanActive || !config.uploadPasteDlp || isWhitelistedHost()) return;
+      const dt = e.dataTransfer;
+      if (!dt) return;
+
+      const text = dt.getData('text/plain') || '';
+      const matchLabel = inspectPayloadForSecrets(text);
+      if (matchLabel) {
+        const shouldBlock = handleDlpDetection('file_drop', matchLabel, 'dropped text');
+        if (shouldBlock) {
+          e.stopImmediatePropagation();
+          e.preventDefault();
+          return;
+        }
+      }
+
+      if (dt.files && dt.files.length > 0) {
+        const syncBlocked = inspectFileListSyncAndAsync(dt.files, 'file_drop');
+        if (syncBlocked) {
+          e.stopImmediatePropagation();
+          e.preventDefault();
+        }
+      }
+    }, true);
+  }
 
   let clipboardDlpAttached = false;
   function attachClipboardDlp() {
@@ -851,9 +1175,9 @@
       }
 
       // Outbound: Detect high-risk corporate API tokens on non-whitelisted sites
-      const hasSecret = SENSITIVE_TOKEN_PATTERNS.some(pat => pat.test(text));
-      if (hasSecret) {
-        logIntervention('clipboard-dlp', 'credential_copy_audited', 'Sensitive API token or private key detected in clipboard payload');
+      const secretMatch = !isWhitelistedHost() ? inspectPayloadForSecrets(text) : null;
+      if (secretMatch) {
+        logIntervention('clipboard-dlp', 'credential_copy_audited', `${secretMatch} detected in clipboard payload`);
       }
 
       if (modified && e.clipboardData) {
@@ -1848,6 +2172,7 @@
     enableSelectionAndCopy();
     attachUrlCleaner();
     attachClipboardDlp();
+    attachExfiltrationDlp();
     attachViewportReclaimListener();
     reclaimViewportRealEstate();
   }
