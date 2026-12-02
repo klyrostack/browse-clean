@@ -28,6 +28,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const toggleWebRtc = document.getElementById('toggleWebRtc');
   const togglePhishing = document.getElementById('togglePhishing');
   const toggleClipboardDlp = document.getElementById('toggleClipboardDlp');
+  const toggleUploadPasteDlp = document.getElementById('toggleUploadPasteDlp');
   const toggleScroll = document.getElementById('toggleScroll');
   const toggleAutoplay = document.getElementById('toggleAutoplay');
   const toggleSurveys = document.getElementById('toggleSurveys');
@@ -43,6 +44,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     'blockWebRtcLeak',
     'blockPhishingSpoofs',
     'clipboardDlp',
+    'uploadPasteDlp',
     'declarativeSupplyChain',
     'dynamicCspHardening'
   ]);
@@ -63,6 +65,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     blockWebRtcLeak: toggleWebRtc,
     blockPhishingSpoofs: togglePhishing,
     clipboardDlp: toggleClipboardDlp,
+    uploadPasteDlp: toggleUploadPasteDlp,
     declarativeSupplyChain: toggleDeclarativeSupplyChain,
     dynamicCspHardening: toggleCspHardening,
     restoreScroll: toggleScroll,
@@ -93,6 +96,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     blockWebRtcLeak: true,
     blockPhishingSpoofs: true,
     clipboardDlp: true,
+    uploadPasteDlp: true,
+    dlpEnforcementMode: 'block',
+    dlpCustomPatterns: [],
     declarativeSupplyChain: true,
     dynamicCspHardening: true,
     cspMode: 'standard',
