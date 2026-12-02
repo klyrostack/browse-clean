@@ -24,6 +24,9 @@ const DEFAULT_SETTINGS = {
   webRtcPolicyMode: 'default_public_interface_only',
   blockPhishingSpoofs: true,
   clipboardDlp: true,
+  uploadPasteDlp: true,
+  dlpEnforcementMode: 'block',
+  dlpCustomPatterns: [],
   siemForwarding: false,
   siemEndpoint: '',
   siemAuthHeader: '',
@@ -89,14 +92,15 @@ function resolveEffectiveSettings(callback) {
 
         const effective = Object.assign({}, local, managedSettings);
 
-        // Union array-based domain policies if defined in both managed and local storage
-        const unionDomainKeys = [
+        // Union array-based domain and DLP pattern policies if defined in both managed and local storage
+        const unionArrayKeys = [
           'whitelistedDomains',
           'blockedScriptDomains',
           'blockedNavigationDomains',
-          'cspExemptDomains'
+          'cspExemptDomains',
+          'dlpCustomPatterns'
         ];
-        unionDomainKeys.forEach((key) => {
+        unionArrayKeys.forEach((key) => {
           if (Array.isArray(managedSettings[key]) && Array.isArray(local[key])) {
             effective[key] = Array.from(new Set([
               ...managedSettings[key],
@@ -386,6 +390,21 @@ if (chrome.declarativeNetRequest && chrome.declarativeNetRequest.onRuleMatchedDe
 enforceWebRtcPolicy();
 enforceDeclarativeRules();
 
+function broadcastPolicyToTabs(effective, lockedKeys, isManaged) {
+  chrome.tabs.query({}, (tabs) => {
+    tabs.forEach(tab => {
+      if (tab && tab.id) {
+        chrome.tabs.sendMessage(tab.id, {
+          action: 'policyUpdated',
+          settings: effective,
+          lockedKeys: lockedKeys || [],
+          isManaged: !!isManaged
+        }).catch(() => {});
+      }
+    });
+  });
+}
+
 // Listen for dynamic policy updates from enterprise MDM / GPO and local storage
 if (chrome.storage && chrome.storage.onChanged) {
   chrome.storage.onChanged.addListener((changes, area) => {
@@ -393,23 +412,13 @@ if (chrome.storage && chrome.storage.onChanged) {
       resolveEffectiveSettings((effective, lockedKeys, isManaged) => {
         syncWebRtcHandlingPolicy(!!effective.blockWebRtcLeak, effective.webRtcPolicyMode);
         syncDeclarativeSupplyChainRules(effective, effective.whitelistedDomains, true);
-        chrome.tabs.query({}, (tabs) => {
-          tabs.forEach(tab => {
-            if (tab && tab.id) {
-              chrome.tabs.sendMessage(tab.id, {
-                action: 'policyUpdated',
-                settings: effective,
-                lockedKeys: lockedKeys,
-                isManaged: isManaged
-              }).catch(() => {});
-            }
-          });
-        });
+        broadcastPolicyToTabs(effective, lockedKeys, isManaged);
       });
     } else if (area === 'local' && changes.settings) {
-      resolveEffectiveSettings((effective) => {
+      resolveEffectiveSettings((effective, lockedKeys, isManaged) => {
         syncWebRtcHandlingPolicy(!!effective.blockWebRtcLeak, effective.webRtcPolicyMode);
         syncDeclarativeSupplyChainRules(effective, effective.whitelistedDomains, true);
+        broadcastPolicyToTabs(effective, lockedKeys, isManaged);
       });
     }
   });
@@ -931,7 +940,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         'blockWebRtcLeak', 'webRtcPolicyMode', 'blockPhishingSpoofs', 'clipboardDlp',
         'siemForwarding', 'siemEndpoint', 'siemAuthHeader', 'siemFormat', 'siemBatchSize',
         'webAuthnAdminLock', 'declarativeSupplyChain', 'dynamicCspHardening', 'cspMode',
-        'blockedScriptDomains', 'blockedNavigationDomains', 'cspExemptDomains'
+        'blockedScriptDomains', 'blockedNavigationDomains', 'cspExemptDomains',
+        'uploadPasteDlp', 'dlpEnforcementMode', 'dlpCustomPatterns'
       ];
       const payloadToHash = JSON.stringify({ settings, lockedKeys, isManaged });
       const policyHash = await computeSha256(payloadToHash);
