@@ -103,6 +103,25 @@
       "description": "Enforce bidirectional clipboard sanitization by stripping invisible zero-width tracking watermarks and shielding API keys and credentials.",
       "type": "boolean"
     },
+    "uploadPasteDlp": {
+      "title": "Shadow-AI & Sensitive Data Exfiltration Guard (Upload/Paste DLP)",
+      "description": "Enforce inspection of pastes, form submissions, file-picker uploads, and drag-and-drop payloads on non-whitelisted domains for secrets, PII, and custom DLP regexes.",
+      "type": "boolean"
+    },
+    "dlpEnforcementMode": {
+      "title": "DLP Exfiltration Enforcement Mode",
+      "description": "Action when sensitive secrets or PII are detected during paste, form post, or file upload: block (cancel and alert) or audit (allow and emit formDlp SIEM alert).",
+      "type": "string",
+      "enum": ["block", "audit"]
+    },
+    "dlpCustomPatterns": {
+      "title": "Admin-Defined DLP Regex Patterns",
+      "description": "List of custom regular expression strings used to detect organization-specific secrets, project codes, or confidential identifiers during upload and paste.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
     "siemForwarding": {
       "title": "Enable SIEM Forwarding",
       "description": "Enforce real-time telemetry streaming of cryptographic audit events to an enterprise SIEM endpoint.",
