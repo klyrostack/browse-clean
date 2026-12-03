@@ -53,6 +53,16 @@ document.addEventListener('DOMContentLoaded', () => {
   const exportSyslogBtn = document.getElementById('exportSyslogBtn');
   const clearAuditLogBtn = document.getElementById('clearAuditLogBtn');
 
+  const attestationKeyIdVal = document.getElementById('attestationKeyIdVal');
+  const attestationFingerprintVal = document.getElementById('attestationFingerprintVal');
+  const exportSignedPolicyBtn = document.getElementById('exportSignedPolicyBtn');
+  const exportPublicKeyBtn = document.getElementById('exportPublicKeyBtn');
+  const rotateAttestationKeyBtn = document.getElementById('rotateAttestationKeyBtn');
+  const trustedPublicKeyInput = document.getElementById('trustedPublicKeyInput');
+  const verifySignatureFileInput = document.getElementById('verifySignatureFileInput');
+  const verifySignatureFileBtn = document.getElementById('verifySignatureFileBtn');
+  const signatureVerifyResultBox = document.getElementById('signatureVerifyResultBox');
+
   const siemBufferVal = document.getElementById('siemBufferVal');
   const siemDispatchedVal = document.getElementById('siemDispatchedVal');
   const siemStatusVal = document.getElementById('siemStatusVal');
@@ -855,6 +865,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   importFileInput.addEventListener('change', (e) => {
     const file = e.target.files[0];
+    importFileInput.value = '';
     if (!file) return;
     const reader = new FileReader();
     reader.onload = async (event) => {
@@ -862,7 +873,13 @@ document.addEventListener('DOMContentLoaded', () => {
         const authorized = await verifyAdminStepUp();
         if (!authorized) return;
         const imported = JSON.parse(event.target.result);
-        currentSettings = Object.assign(currentSettings, imported);
+        const settingsPayload = (imported && imported.snapshotType === 'policy_snapshot' && imported.settings)
+          ? imported.settings
+          : imported;
+        if (!settingsPayload || typeof settingsPayload !== 'object' || Array.isArray(settingsPayload)) {
+          throw new Error('Invalid settings object');
+        }
+        currentSettings = Object.assign(currentSettings, settingsPayload);
         saveSettings();
         loadSettings();
       } catch (err) {
@@ -883,18 +900,26 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
   // Cryptographic Audit & Compliance Management
   function loadAuditMetrics() {
     chrome.runtime.sendMessage({ action: 'getAuditLog' }, (res) => {
       if (res) {
         if (auditCountVal) auditCountVal.textContent = (res.count || 0).toLocaleString();
         if (auditChainStatusVal) {
-          if (res.verification && res.verification.valid) {
-            auditChainStatusVal.textContent = 'Verified / Immutable';
-            auditChainStatusVal.style.color = '#34D399';
-          } else if (res.count === 0) {
+          if (res.count === 0) {
             auditChainStatusVal.textContent = 'Genesis Verified (0 Events)';
             auditChainStatusVal.style.color = '#60A5FA';
+          } else if (res.verification && res.verification.valid) {
+            auditChainStatusVal.textContent = 'Verified / Immutable';
+            auditChainStatusVal.style.color = '#34D399';
           } else {
             auditChainStatusVal.textContent = 'Integrity Compromised';
             auditChainStatusVal.style.color = '#F87171';
@@ -922,22 +947,23 @@ document.addEventListener('DOMContentLoaded', () => {
         verifyAuditChainBtn.textContent = 'Verify Ledger';
         if (!res || !auditVerificationAlert) return;
 
+        const v = (res && res.verification) ? res.verification : res;
         auditVerificationAlert.style.display = 'block';
-        if (res.valid) {
+        if (v && v.valid) {
           auditVerificationAlert.className = 'audit-verify-alert success';
           auditVerificationAlert.innerHTML = `
-            <strong>Hash-Chain Verification Passed:</strong> All ${res.verifiedCount} sequential blocks mathematically verified from Genesis. Zero record modifications, tampering, or deletions detected.<br>
-            <span style="font-family: monospace; font-size: 11px; opacity: 0.9;">Chain Root Hash: ${res.rootHash}</span>
+            <strong>Hash-Chain Verification Passed:</strong> All ${v.chainLength || 0} sequential blocks mathematically verified from Genesis. Zero record modifications, tampering, or deletions detected.<br>
+            <span style="font-family: monospace; font-size: 11px; opacity: 0.9;">Chain Root Hash: ${escapeHtml(v.rootHash)}</span>
           `;
           if (auditChainStatusVal) {
-            auditChainStatusVal.textContent = 'Verified / Immutable';
-            auditChainStatusVal.style.color = '#34D399';
+            auditChainStatusVal.textContent = (v.chainLength === 0) ? 'Genesis Verified (0 Events)' : 'Verified / Immutable';
+            auditChainStatusVal.style.color = (v.chainLength === 0) ? '#60A5FA' : '#34D399';
           }
         } else {
           auditVerificationAlert.className = 'audit-verify-alert danger';
           auditVerificationAlert.innerHTML = `
-            <strong>Cryptographic Anomaly Detected:</strong> Hash-chain mismatch at sequence block #${res.tamperedIndex}. Reason: ${res.reason || 'Cryptographic digest does not match previous block.'}<br>
-            <span style="font-family: monospace; font-size: 11px; opacity: 0.9;">Expected: ${res.expectedPrevHash || 'N/A'} | Stored: ${res.storedPrevHash || 'N/A'}</span>
+            <strong>Cryptographic Anomaly Detected:</strong> Hash-chain mismatch at index #${v && v.tamperedIndex !== undefined ? v.tamperedIndex : '?'}. Reason: ${escapeHtml((v && v.reason) || 'Cryptographic digest does not match previous block.')}<br>
+            <span style="font-family: monospace; font-size: 11px; opacity: 0.9;">Root/Block Hash: ${escapeHtml((v && v.rootHash) || 'N/A')}</span>
           `;
           if (auditChainStatusVal) {
             auditChainStatusVal.textContent = 'Integrity Compromised';
@@ -954,13 +980,11 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!authorized) return;
       chrome.runtime.sendMessage({ action: 'generateCompliancePackage' }, (res) => {
         if (!res || !res.package) return;
-        const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(res.package, null, 2));
-        const a = document.createElement('a');
-        a.setAttribute("href", dataStr);
-        a.setAttribute("download", `browseclean-compliance-audit-${Date.now()}.json`);
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
+        triggerDownload(
+          JSON.stringify(res.package, null, 2),
+          `browseclean-compliance-audit-${Date.now()}.json`,
+          'application/json;charset=utf-8'
+        );
       });
     });
   }
@@ -1739,12 +1763,6 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!dnrAuditResultBox) return;
 
         if (diag && diag.supported) {
-          const escapeHtml = (str) => String(str || '')
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;');
-
           const ruleCount = diag.activeRuleCount || 0;
           const rules = diag.rules || [];
           const builtinCount = diag.builtinBlockRuleCount || 0;
@@ -1785,8 +1803,271 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  // ECDSA P-256 Device Attestation & Offline Signature Verifier
+  let currentDeviceAttestation = null;
+
+  function canonicalizeJson(value) {
+    if (value === null || typeof value !== 'object') {
+      return JSON.stringify(value);
+    }
+    if (Array.isArray(value)) {
+      return '[' + value.map(item => (item === undefined ? 'null' : canonicalizeJson(item))).join(',') + ']';
+    }
+    const keys = Object.keys(value).filter(k => value[k] !== undefined).sort();
+    return '{' + keys.map(k => JSON.stringify(k) + ':' + canonicalizeJson(value[k])).join(',') + '}';
+  }
+
+  async function computeSha256Hex(str) {
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
+    return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  function base64ToUint8Array(b64) {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return bytes;
+  }
+
+  async function verifyAuditTrailOffline(auditTrail) {
+    if (!Array.isArray(auditTrail) || auditTrail.length === 0) {
+      return { valid: true, count: 0, reason: 'Genesis state (0 events)' };
+    }
+    const GENESIS = '0000000000000000000000000000000000000000000000000000000000000000';
+    const reversed = [...auditTrail].reverse();
+    let expectedPrev = GENESIS;
+
+    for (let i = 0; i < reversed.length; i++) {
+      const item = reversed[i];
+      if (!item || !item.entryHash || !item.prevHash) {
+        return { valid: false, count: i, reason: `Corrupted block at index #${i}: missing hashes` };
+      }
+      if (i > 0 && item.prevHash !== expectedPrev) {
+        return { valid: false, count: i, reason: `Chain break at sequence #${item.sequence}` };
+      }
+      const payload = `${item.sequence}|${item.timestamp}|${item.domain}|${item.category}|${item.action}|${item.details || ''}|${item.prevHash}`;
+      const calc = await computeSha256Hex(payload);
+      if (calc !== item.entryHash) {
+        return { valid: false, count: i, reason: `Digest mismatch at sequence #${item.sequence}` };
+      }
+      expectedPrev = item.entryHash;
+    }
+    return { valid: true, count: auditTrail.length, reason: `All ${auditTrail.length} audit blocks verified` };
+  }
+
+  async function verifySignedExportOffline(parsedJson, optionalTrustedJwkText) {
+    if (!parsedJson || typeof parsedJson !== 'object' || !parsedJson.attestation) {
+      return { valid: false, reason: 'Missing attestation envelope in JSON file.' };
+    }
+
+    const { attestation, ...payloadToVerify } = parsedJson;
+    if (attestation.algorithm !== 'ECDSA-P256-SHA256' || !attestation.signature) {
+      return { valid: false, reason: `Unsupported or incomplete attestation algorithm (${attestation.algorithm || 'none'}).` };
+    }
+
+    let verificationJwk = attestation.publicKeyJwk;
+    let keySourceLabel = 'Embedded Signer Public Key';
+    if (optionalTrustedJwkText && optionalTrustedJwkText.trim()) {
+      let parsedKey = JSON.parse(optionalTrustedJwkText.trim());
+      if (parsedKey && parsedKey.publicKeyJwk) {
+        parsedKey = parsedKey.publicKeyJwk;
+      }
+      verificationJwk = parsedKey;
+      keySourceLabel = 'Pinned Auditor Public Key JWK';
+    }
+
+    if (!verificationJwk || verificationJwk.kty !== 'EC' || verificationJwk.crv !== 'P-256') {
+      return { valid: false, reason: 'Invalid ECDSA P-256 public key JWK.' };
+    }
+
+    const canonicalPayload = canonicalizeJson(payloadToVerify);
+    const computedDigest = await computeSha256Hex(canonicalPayload);
+    if (attestation.payloadDigestSha256 && computedDigest !== attestation.payloadDigestSha256) {
+      return { valid: false, reason: 'Payload SHA-256 digest mismatch (file content was modified).' };
+    }
+
+    const jwkFingerprint = await computeSha256Hex(canonicalizeJson(verificationJwk));
+    if (!optionalTrustedJwkText && attestation.keyFingerprint && jwkFingerprint !== attestation.keyFingerprint) {
+      return { valid: false, reason: 'Public key fingerprint mismatch in attestation metadata.' };
+    }
+
+    const cryptoKey = await crypto.subtle.importKey(
+      'jwk',
+      verificationJwk,
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['verify']
+    );
+
+    const sigBytes = base64ToUint8Array(attestation.signature);
+    const payloadBytes = new TextEncoder().encode(canonicalPayload);
+    const sigValid = await crypto.subtle.verify(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      cryptoKey,
+      sigBytes,
+      payloadBytes
+    );
+
+    if (!sigValid) {
+      return { valid: false, reason: 'ECDSA P-256 cryptographic signature verification FAILED.' };
+    }
+
+    let chainCheck = null;
+    if (attestation.packageType === 'compliance_package' && Array.isArray(payloadToVerify.auditTrail)) {
+      chainCheck = await verifyAuditTrailOffline(payloadToVerify.auditTrail);
+      if (!chainCheck.valid) {
+        return { valid: false, reason: `Signature valid, but Merkle audit chain failed: ${chainCheck.reason}` };
+      }
+    }
+
+    const matchesLocalDevice = !!(currentDeviceAttestation && currentDeviceAttestation.keyFingerprint === jwkFingerprint);
+
+    return {
+      valid: true,
+      packageType: attestation.packageType || 'unknown',
+      signedAt: attestation.signedAt || '',
+      keyId: jwkFingerprint.slice(0, 16),
+      keyFingerprint: jwkFingerprint,
+      payloadDigestSha256: computedDigest,
+      keySourceLabel: keySourceLabel,
+      matchesLocalDevice: matchesLocalDevice,
+      chainCheck: chainCheck
+    };
+  }
+
+  function loadAttestationStatus() {
+    chrome.runtime.sendMessage({ action: 'getAttestationStatus' }, (res) => {
+      if (!res || !res.supported) return;
+      currentDeviceAttestation = res;
+      if (attestationKeyIdVal) {
+        attestationKeyIdVal.textContent = res.keyId || 'Unavailable';
+        attestationKeyIdVal.style.color = '#34D399';
+      }
+      if (attestationFingerprintVal && res.keyFingerprint) {
+        attestationFingerprintVal.textContent = res.keyFingerprint.slice(0, 16) + '...' + res.keyFingerprint.slice(-8);
+        attestationFingerprintVal.title = res.keyFingerprint;
+      }
+    });
+  }
+
+  if (exportSignedPolicyBtn) {
+    exportSignedPolicyBtn.addEventListener('click', async () => {
+      const authorized = await verifyAdminStepUp();
+      if (!authorized) return;
+      chrome.runtime.sendMessage({ action: 'generateSignedPolicySnapshot' }, (res) => {
+        if (!res || !res.snapshot) return;
+        triggerDownload(
+          JSON.stringify(res.snapshot, null, 2),
+          `browseclean-signed-policy-${Date.now()}.json`,
+          'application/json;charset=utf-8'
+        );
+      });
+    });
+  }
+
+  if (exportPublicKeyBtn) {
+    exportPublicKeyBtn.addEventListener('click', () => {
+      chrome.runtime.sendMessage({ action: 'getAttestationStatus' }, (res) => {
+        if (!res || !res.supported || !res.publicKeyJwk) return;
+        const jwkBundle = {
+          algorithm: res.algorithm,
+          keyId: res.keyId,
+          keyFingerprint: res.keyFingerprint,
+          createdAt: res.createdAt,
+          publicKeyJwk: res.publicKeyJwk
+        };
+        triggerDownload(
+          JSON.stringify(jwkBundle, null, 2),
+          `browseclean-device-public-key-${res.keyId}.jwk.json`,
+          'application/json;charset=utf-8'
+        );
+      });
+    });
+  }
+
+  if (rotateAttestationKeyBtn) {
+    rotateAttestationKeyBtn.addEventListener('click', async () => {
+      const authorized = await verifyAdminStepUp();
+      if (!authorized) return;
+      if (!confirm('Rotate the ECDSA P-256 device attestation keypair? Previously exported files must be verified with the previous public key.')) {
+        return;
+      }
+      rotateAttestationKeyBtn.disabled = true;
+      rotateAttestationKeyBtn.textContent = 'Rotating...';
+      chrome.runtime.sendMessage({ action: 'rotateAttestationKeypair' }, (res) => {
+        rotateAttestationKeyBtn.disabled = false;
+        rotateAttestationKeyBtn.textContent = 'Rotate Keypair';
+        if (res && res.rotated) {
+          loadAttestationStatus();
+          loadAuditMetrics();
+          if (signatureVerifyResultBox) {
+            signatureVerifyResultBox.style.display = 'block';
+            signatureVerifyResultBox.className = 'audit-verify-alert info';
+            signatureVerifyResultBox.innerHTML = `<strong>Device Keypair Rotated:</strong> Active Key ID is now <code>${escapeHtml(res.keyId)}</code>.`;
+          }
+        }
+      });
+    });
+  }
+
+  if (verifySignatureFileBtn && verifySignatureFileInput) {
+    verifySignatureFileBtn.addEventListener('click', () => {
+      verifySignatureFileInput.click();
+    });
+
+    verifySignatureFileInput.addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      verifySignatureFileInput.value = '';
+      if (!file || !signatureVerifyResultBox) return;
+
+      const reader = new FileReader();
+      reader.onload = async (event) => {
+        signatureVerifyResultBox.style.display = 'block';
+        signatureVerifyResultBox.className = 'audit-verify-alert';
+        signatureVerifyResultBox.textContent = 'Verifying ECDSA P-256 signature and payload digest locally...';
+        try {
+          const parsed = JSON.parse(event.target.result);
+          const trustedJwkText = trustedPublicKeyInput ? trustedPublicKeyInput.value : '';
+          const result = await verifySignedExportOffline(parsed, trustedJwkText);
+
+          if (result.valid) {
+            const chainNote = result.chainCheck
+              ? ` | Audit Chain: <strong>${escapeHtml(result.chainCheck.reason)}</strong>`
+              : '';
+            const deviceNote = result.matchesLocalDevice
+              ? 'Matches This Endpoint Key'
+              : 'External / Previous Key';
+            signatureVerifyResultBox.className = 'audit-verify-alert success';
+            signatureVerifyResultBox.innerHTML = `
+              <strong>ECDSA P-256 Signature Verified (Offline):</strong> Authentic ${escapeHtml(result.packageType)} signed at ${escapeHtml(result.signedAt)}.<br>
+              <span style="font-size: 11px; opacity: 0.9;">
+                Key ID: <strong>${escapeHtml(result.keyId)}</strong> (${deviceNote}) |
+                Key Source: <strong>${escapeHtml(result.keySourceLabel)}</strong>${chainNote}
+              </span><br>
+              <span style="font-family: monospace; font-size: 11px; opacity: 0.85;">Payload SHA-256: ${escapeHtml(result.payloadDigestSha256)}</span>
+            `;
+          } else {
+            signatureVerifyResultBox.className = 'audit-verify-alert danger';
+            signatureVerifyResultBox.innerHTML = `
+              <strong>Signature Verification Failed:</strong> ${escapeHtml(result.reason)}
+            `;
+          }
+        } catch (err) {
+          signatureVerifyResultBox.className = 'audit-verify-alert danger';
+          signatureVerifyResultBox.innerHTML = `
+            <strong>Verification Error:</strong> ${escapeHtml(err.message || 'Invalid JSON or public key format.')}
+          `;
+        }
+      };
+      reader.readAsText(file);
+    });
+  }
+
   loadSettings();
   loadAuditMetrics();
+  loadAttestationStatus();
   loadEnterpriseDiagnostics();
   loadPerformanceDiagnostics();
   loadSiemDiagnostics();
