@@ -414,12 +414,17 @@ if (chrome.storage && chrome.storage.onChanged) {
         syncDeclarativeSupplyChainRules(effective, effective.whitelistedDomains, true);
         broadcastPolicyToTabs(effective, lockedKeys, isManaged);
       });
-    } else if (area === 'local' && changes.settings) {
-      resolveEffectiveSettings((effective, lockedKeys, isManaged) => {
-        syncWebRtcHandlingPolicy(!!effective.blockWebRtcLeak, effective.webRtcPolicyMode);
-        syncDeclarativeSupplyChainRules(effective, effective.whitelistedDomains, true);
-        broadcastPolicyToTabs(effective, lockedKeys, isManaged);
-      });
+    } else if (area === 'local') {
+      if (changes.attestationKeypair && !changes.attestationKeypair.newValue) {
+        attestationKeyPromise = null;
+      }
+      if (changes.settings) {
+        resolveEffectiveSettings((effective, lockedKeys, isManaged) => {
+          syncWebRtcHandlingPolicy(!!effective.blockWebRtcLeak, effective.webRtcPolicyMode);
+          syncDeclarativeSupplyChainRules(effective, effective.whitelistedDomains, true);
+          broadcastPolicyToTabs(effective, lockedKeys, isManaged);
+        });
+      }
     }
   });
 }
@@ -433,6 +438,137 @@ async function computeSha256(str) {
   return Array.from(new Uint8Array(buf))
     .map(b => b.toString(16).padStart(2, '0'))
     .join('');
+}
+
+function canonicalizeJson(value) {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return '[' + value.map(item => (item === undefined ? 'null' : canonicalizeJson(item))).join(',') + ']';
+  }
+  const keys = Object.keys(value).filter(k => value[k] !== undefined).sort();
+  return '{' + keys.map(k => JSON.stringify(k) + ':' + canonicalizeJson(value[k])).join(',') + '}';
+}
+
+function arrayBufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  for (let i = 0; i < bytes.byteLength; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+let attestationKeyPromise = null;
+
+async function createAndStoreAttestationKeypair() {
+  const keyPair = await crypto.subtle.generateKey(
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    true,
+    ['sign', 'verify']
+  );
+  const publicKeyJwk = await crypto.subtle.exportKey('jwk', keyPair.publicKey);
+  const privateKeyJwk = await crypto.subtle.exportKey('jwk', keyPair.privateKey);
+  const keyFingerprint = await computeSha256(canonicalizeJson(publicKeyJwk));
+  const keyId = keyFingerprint.slice(0, 16);
+  const createdAt = new Date().toISOString();
+
+  const stored = {
+    algorithm: 'ECDSA-P256-SHA256',
+    keyId: keyId,
+    keyFingerprint: keyFingerprint,
+    createdAt: createdAt,
+    publicKeyJwk: publicKeyJwk,
+    privateKeyJwk: privateKeyJwk
+  };
+
+  await new Promise((resolve) => {
+    chrome.storage.local.set({ attestationKeypair: stored }, resolve);
+  });
+
+  return {
+    ...stored,
+    publicKey: keyPair.publicKey,
+    privateKey: keyPair.privateKey
+  };
+}
+
+function ensureAttestationKeypair(forceRotate) {
+  if (!forceRotate && attestationKeyPromise) {
+    return attestationKeyPromise;
+  }
+
+  const promise = (async () => {
+    if (!forceRotate) {
+      const res = await new Promise((resolve) => {
+        chrome.storage.local.get(['attestationKeypair'], resolve);
+      });
+      const saved = res && res.attestationKeypair;
+      if (saved && saved.publicKeyJwk && saved.privateKeyJwk) {
+        try {
+          const publicKey = await crypto.subtle.importKey(
+            'jwk',
+            saved.publicKeyJwk,
+            { name: 'ECDSA', namedCurve: 'P-256' },
+            true,
+            ['verify']
+          );
+          const privateKey = await crypto.subtle.importKey(
+            'jwk',
+            saved.privateKeyJwk,
+            { name: 'ECDSA', namedCurve: 'P-256' },
+            false,
+            ['sign']
+          );
+          const keyFingerprint = saved.keyFingerprint || (await computeSha256(canonicalizeJson(saved.publicKeyJwk)));
+          return {
+            algorithm: 'ECDSA-P256-SHA256',
+            keyId: saved.keyId || keyFingerprint.slice(0, 16),
+            keyFingerprint: keyFingerprint,
+            createdAt: saved.createdAt || new Date().toISOString(),
+            publicKeyJwk: saved.publicKeyJwk,
+            publicKey: publicKey,
+            privateKey: privateKey
+          };
+        } catch (e) {}
+      }
+    }
+    return createAndStoreAttestationKeypair();
+  })();
+
+  attestationKeyPromise = promise.catch((err) => {
+    attestationKeyPromise = null;
+    throw err;
+  });
+  return attestationKeyPromise;
+}
+
+async function signAttestedPayload(payloadObject, packageType) {
+  const keyInfo = await ensureAttestationKeypair(false);
+  const canonicalPayload = canonicalizeJson(payloadObject);
+  const payloadDigestSha256 = await computeSha256(canonicalPayload);
+  const encoded = new TextEncoder().encode(canonicalPayload);
+  const signatureBuffer = await crypto.subtle.sign(
+    { name: 'ECDSA', hash: 'SHA-256' },
+    keyInfo.privateKey,
+    encoded
+  );
+
+  return {
+    ...payloadObject,
+    attestation: {
+      schemaVersion: '1.0',
+      packageType: packageType,
+      algorithm: keyInfo.algorithm,
+      keyId: keyInfo.keyId,
+      keyFingerprint: keyInfo.keyFingerprint,
+      signedAt: new Date().toISOString(),
+      payloadDigestSha256: payloadDigestSha256,
+      publicKeyJwk: keyInfo.publicKeyJwk,
+      signature: arrayBufferToBase64(signatureBuffer)
+    }
+  };
 }
 
 async function verifyAuditLogChain(log) {
@@ -452,8 +588,14 @@ async function verifyAuditLogChain(log) {
 
   for (let i = 0; i < reversed.length; i++) {
     const item = reversed[i];
-    if (!item.entryHash || !item.prevHash) {
-      continue;
+    if (!item || !item.entryHash || !item.prevHash) {
+      return {
+        valid: false,
+        chainLength: i,
+        rootHash: (item && item.entryHash) || GENESIS_HASH,
+        tamperedIndex: log.length - 1 - i,
+        reason: `Corrupted block at index #${i}: missing entryHash or prevHash`
+      };
     }
 
     if (i > 0 && item.prevHash !== expectedPrevHash) {
@@ -873,19 +1015,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.action === 'generateCompliancePackage') {
-    chrome.storage.local.get(['auditLog', 'stats', 'settings'], async (res) => {
+    chrome.storage.local.get(['auditLog', 'stats'], async (res) => {
       const log = res.auditLog || [];
       const stats = res.stats || { totalBlocked: 0, sitesCleaned: 0 };
       const verification = await verifyAuditLogChain(log);
 
       const compliancePackage = {
-        complianceStandard: 'BrowseClean Cryptographic Audit Spec v2.0 (Merkle-Chain Ledger)',
+        complianceStandard: 'BrowseClean Cryptographic Audit Spec v2.1 (ECDSA P-256 + Merkle-Chain)',
         generatedAt: new Date().toISOString(),
         extensionVersion: chrome.runtime.getManifest().version,
         environment: 'Local Client-Side Sandbox (Zero Outbound Exfiltration)',
         cryptographicProof: {
           algorithm: 'SHA-256',
-          architecture: 'Sequential Hash-Chained Audit Ledger',
+          signatureAlgorithm: 'ECDSA-P256-SHA256',
+          architecture: 'Sequential Hash-Chained Audit Ledger + ECDSA Device Attestation',
           genesisHash: GENESIS_HASH,
           chainRootHash: verification.rootHash,
           chainIntegrityVerified: verification.valid,
@@ -898,8 +1041,87 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         auditTrail: log
       };
 
-      sendResponse({ package: compliancePackage, sha256: verification.rootHash, verification: verification });
+      try {
+        const signedPackage = await signAttestedPayload(compliancePackage, 'compliance_package');
+        sendResponse({
+          package: signedPackage,
+          sha256: verification.rootHash,
+          verification: verification,
+          attestation: signedPackage.attestation
+        });
+      } catch (err) {
+        sendResponse({ error: err.message || 'Failed to sign compliance package' });
+      }
     });
+    return true;
+  }
+
+  if (message.action === 'generateSignedPolicySnapshot') {
+    resolveEffectiveSettings(async (settings, lockedKeys, isManaged) => {
+      const sanitizedSettings = Object.assign({}, settings);
+      delete sanitizedSettings.siemAuthHeader;
+
+      const policyPayload = {
+        snapshotType: 'policy_snapshot',
+        complianceStandard: 'BrowseClean Policy Attestation Spec v1.0',
+        generatedAt: new Date().toISOString(),
+        extensionId: chrome.runtime.id,
+        extensionVersion: chrome.runtime.getManifest().version,
+        isManaged: !!isManaged,
+        lockedKeys: lockedKeys || [],
+        policyDigestSha256: await computeSha256(canonicalizeJson({ settings: sanitizedSettings, lockedKeys, isManaged })),
+        settings: sanitizedSettings
+      };
+
+      try {
+        const signedSnapshot = await signAttestedPayload(policyPayload, 'policy_snapshot');
+        sendResponse({ snapshot: signedSnapshot, attestation: signedSnapshot.attestation });
+      } catch (err) {
+        sendResponse({ error: err.message || 'Failed to sign policy snapshot' });
+      }
+    });
+    return true;
+  }
+
+  if (message.action === 'getAttestationStatus') {
+    ensureAttestationKeypair(false)
+      .then((keyInfo) => {
+        sendResponse({
+          supported: true,
+          algorithm: keyInfo.algorithm,
+          keyId: keyInfo.keyId,
+          keyFingerprint: keyInfo.keyFingerprint,
+          createdAt: keyInfo.createdAt,
+          publicKeyJwk: keyInfo.publicKeyJwk
+        });
+      })
+      .catch((err) => {
+        sendResponse({ supported: false, error: err.message || 'Attestation unavailable' });
+      });
+    return true;
+  }
+
+  if (message.action === 'rotateAttestationKeypair') {
+    ensureAttestationKeypair(true)
+      .then((keyInfo) => {
+        appendAuditLogEntry({
+          domain: 'browseclean.internal',
+          category: 'adminAuth',
+          action: 'attestation_key_rotated',
+          details: `Rotated ECDSA P-256 device attestation keypair (KeyID: ${keyInfo.keyId})`
+        });
+        sendResponse({
+          rotated: true,
+          algorithm: keyInfo.algorithm,
+          keyId: keyInfo.keyId,
+          keyFingerprint: keyInfo.keyFingerprint,
+          createdAt: keyInfo.createdAt,
+          publicKeyJwk: keyInfo.publicKeyJwk
+        });
+      })
+      .catch((err) => {
+        sendResponse({ rotated: false, error: err.message || 'Key rotation failed' });
+      });
     return true;
   }
 
