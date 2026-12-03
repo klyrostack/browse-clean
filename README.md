@@ -139,7 +139,8 @@ BrowseClean maintains a fully client-side, sequential cryptographic hash-chained
 * **Sequential Chaining**: Each logged intervention calculates its entry digest by cryptographically binding the record payload with the preceding block's hash:
   `EntryHash = SHA256(sequence | timestamp | domain | category | action | details | prevHash)`
 * **Tamper-Evident Verification**: The Options dashboard provides a mathematical integrity auditor that traverses the entire chain from Genesis to root. Any altered field, deleted record, or reordered sequence invalidates subsequent block hashes and flags the exact index of the compromised block.
-* **Compliance Manifest**: Exports a structured SOC 2 / ISO 27001 compliance verification package containing the ledger root hash, sequence proofs, and cryptographic verification status with zero external network dependencies.
+* **ECDSA P-256 Device Attestation & Signed Exports**: Generates an on-device Web Crypto ECDSA P-256 keypair (`crypto.subtle`) to sign canonicalized JSON payloads for both SOC 2 / ISO 27001 compliance manifests and policy snapshots (excluding SIEM auth secrets), complete with public key JWK export, PAM-gated key rotation, and an offline signature + Merkle-chain verifier in Options.
+* **Compliance Manifest**: Exports a structured, ECDSA-signed SOC 2 / ISO 27001 compliance verification package containing the ledger root hash, sequence proofs, attestation envelope, and cryptographic verification status with zero external network dependencies.
 
 ---
 
