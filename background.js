@@ -36,6 +36,8 @@ const DEFAULT_SETTINGS = {
   declarativeSupplyChain: true,
   dynamicCspHardening: true,
   cspMode: 'standard',
+  stripCrossSiteHeaders: true,
+  referrerSanitizeMode: 'cross_origin_strip',
   blockedScriptDomains: [],
   blockedNavigationDomains: [],
   cspExemptDomains: [],
@@ -82,7 +84,7 @@ chrome.commands.onCommand.addListener((command) => {
 // Resolve effective settings taking Chrome Enterprise Managed Policy into account
 function resolveEffectiveSettings(callback) {
   chrome.storage.local.get(['settings'], (localRes) => {
-    const local = localRes.settings || DEFAULT_SETTINGS;
+    const local = Object.assign({}, DEFAULT_SETTINGS, localRes.settings || {});
     if (chrome.storage && chrome.storage.managed) {
       chrome.storage.managed.get(null, (managedSettings) => {
         if (chrome.runtime.lastError || !managedSettings || Object.keys(managedSettings).length === 0) {
@@ -163,7 +165,21 @@ const SUPPLY_CHAIN_BLOCK_PATTERNS = [
   { id: 2010, pattern: '||inspectlet.com^', label: 'Inspectlet Form Logger' }
 ];
 
-const DNR_RULE_IDS = [2001, 2002, 2003, 2004, 2005, 2006, 2007, 2008, 2009, 2010, 2100];
+const DNR_RULE_IDS = [2001, 2002, 2003, 2004, 2005, 2006, 2007, 2008, 2009, 2010, 2100, 2201, 2202];
+const HEADER_SANITIZE_RESOURCE_TYPES = [
+  'main_frame', 'sub_frame', 'stylesheet', 'script', 'image',
+  'font', 'object', 'xmlhttprequest', 'ping', 'media', 'websocket', 'other'
+];
+const TRACKING_REQUEST_HEADERS_CROSS_ORIGIN = [
+  'Referer',
+  'Ping-From',
+  'Sec-CH-UA-Full-Version',
+  'Sec-CH-UA-Full-Version-List',
+  'Sec-CH-UA-Platform-Version',
+  'Sec-CH-UA-Model',
+  'Sec-CH-UA-Arch',
+  'Sec-CH-UA-Bitness'
+];
 const CUSTOM_SCRIPT_RULE_BASE = 3000;
 const CUSTOM_NAV_RULE_BASE = 4000;
 const MAX_CUSTOM_DNR_RULES_PER_LIST = 500;
@@ -217,6 +233,8 @@ function syncDeclarativeSupplyChainRules(settings, whitelistedDomains, logPolicy
     supplyChain: !!settings.declarativeSupplyChain,
     csp: !!settings.dynamicCspHardening,
     cspMode: settings.cspMode || 'standard',
+    stripCrossSiteHeaders: !!settings.stripCrossSiteHeaders,
+    referrerSanitizeMode: settings.referrerSanitizeMode || 'cross_origin_strip',
     whitelist: whitelist.slice().sort(),
     blockedScripts: blockedScripts.slice().sort(),
     blockedNavs: blockedNavs.slice().sort(),
@@ -315,6 +333,70 @@ function syncDeclarativeSupplyChainRules(settings, whitelistedDomains, logPolicy
     });
   }
 
+  // 5. Cross-Site Header & Referrer Sanitization (IDs 2201-2202)
+  if (settings.stripCrossSiteHeaders) {
+    const sanitizeMode = settings.referrerSanitizeMode === 'strict_all_strip'
+      ? 'strict_all_strip'
+      : 'cross_origin_strip';
+
+    const headersToStrip = sanitizeMode === 'strict_all_strip'
+      ? [...TRACKING_REQUEST_HEADERS_CROSS_ORIGIN, 'X-Client-Data']
+      : TRACKING_REQUEST_HEADERS_CROSS_ORIGIN;
+
+    const reqCondition = {
+      urlFilter: '|http*',
+      resourceTypes: HEADER_SANITIZE_RESOURCE_TYPES
+    };
+    if (sanitizeMode === 'cross_origin_strip') {
+      reqCondition.domainType = 'thirdParty';
+    }
+    if (whitelist.length > 0) {
+      reqCondition.excludedInitiatorDomains = whitelist;
+      reqCondition.excludedRequestDomains = whitelist;
+    }
+
+    newRules.push({
+      id: 2201,
+      priority: 2,
+      action: {
+        type: 'modifyHeaders',
+        requestHeaders: headersToStrip.map(h => ({ header: h, operation: 'remove' }))
+      },
+      condition: reqCondition
+    });
+
+    const secondaryCondition = {
+      urlFilter: '|http*',
+      resourceTypes: sanitizeMode === 'strict_all_strip'
+        ? ['main_frame', 'sub_frame']
+        : HEADER_SANITIZE_RESOURCE_TYPES
+    };
+    if (whitelist.length > 0) {
+      secondaryCondition.excludedInitiatorDomains = whitelist;
+      secondaryCondition.excludedRequestDomains = whitelist;
+    }
+
+    newRules.push({
+      id: 2202,
+      priority: 2,
+      action: sanitizeMode === 'strict_all_strip'
+        ? {
+            type: 'modifyHeaders',
+            responseHeaders: [
+              { header: 'Accept-CH', operation: 'remove' },
+              { header: 'Critical-CH', operation: 'remove' }
+            ]
+          }
+        : {
+            type: 'modifyHeaders',
+            requestHeaders: [
+              { header: 'X-Client-Data', operation: 'remove' }
+            ]
+          },
+      condition: secondaryCondition
+    });
+  }
+
   dnrSyncQueue = dnrSyncQueue.then(() => new Promise((resolve) => {
     chrome.declarativeNetRequest.getDynamicRules((existingRules) => {
       const existingIds = Array.isArray(existingRules) ? existingRules.map(r => r.id) : [];
@@ -335,7 +417,7 @@ function syncDeclarativeSupplyChainRules(settings, whitelistedDomains, logPolicy
             domain: 'declarativeNetRequest',
             category: 'supplyChain',
             action: 'dnr_rules_synchronized',
-            details: `Synced ${newRules.length} DNR rules (Scripts=${blockedScripts.length}, NavBlocks=${blockedNavs.length}, CspExempt=${cspExempt.length}, CSP=${settings.dynamicCspHardening ? (settings.cspMode || 'standard') : 'off'})`
+            details: `Synced ${newRules.length} DNR rules (Scripts=${blockedScripts.length}, NavBlocks=${blockedNavs.length}, CspExempt=${cspExempt.length}, CSP=${settings.dynamicCspHardening ? (settings.cspMode || 'standard') : 'off'}, Headers=${settings.stripCrossSiteHeaders ? (settings.referrerSanitizeMode || 'cross_origin_strip') : 'off'})`
           });
         }
         resolve();
@@ -367,6 +449,11 @@ if (chrome.declarativeNetRequest && chrome.declarativeNetRequest.onRuleMatchedDe
     if (ruleId === 2100) {
       action = 'csp_header_enforced';
       details = 'Dynamic CSP response header appended';
+    } else if (ruleId === 2201 || ruleId === 2202) {
+      action = 'cross_site_header_sanitized';
+      details = ruleId === 2202
+        ? `Stripped tracking / Client-Hints headers (${host})`
+        : `Stripped cross-origin Referer & high-entropy headers (${host})`;
     } else if (ruleId >= CUSTOM_NAV_RULE_BASE) {
       action = 'navigation_domain_blocked';
       details = `Blocked restricted navigation/SaaS domain (${host})`;
@@ -1162,6 +1249,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         'blockWebRtcLeak', 'webRtcPolicyMode', 'blockPhishingSpoofs', 'clipboardDlp',
         'siemForwarding', 'siemEndpoint', 'siemAuthHeader', 'siemFormat', 'siemBatchSize',
         'webAuthnAdminLock', 'declarativeSupplyChain', 'dynamicCspHardening', 'cspMode',
+        'stripCrossSiteHeaders', 'referrerSanitizeMode',
         'blockedScriptDomains', 'blockedNavigationDomains', 'cspExemptDomains',
         'uploadPasteDlp', 'dlpEnforcementMode', 'dlpCustomPatterns'
       ];
@@ -1360,6 +1448,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const customScriptRuleCount = list.filter(r => r.id >= CUSTOM_SCRIPT_RULE_BASE && r.id < CUSTOM_NAV_RULE_BASE).length;
         const blockedNavigationRuleCount = list.filter(r => r.id >= CUSTOM_NAV_RULE_BASE && r.id < 5000).length;
         const builtinBlockRuleCount = list.filter(r => r.id >= 2001 && r.id <= 2010).length;
+        const headerSanitizeRuleCount = list.filter(r => r.id === 2201 || r.id === 2202).length;
         const cspExemptCount = normalizeDomainList(settings.cspExemptDomains, MAX_CUSTOM_DNR_RULES_PER_LIST).length;
 
         sendResponse({
@@ -1369,10 +1458,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           builtinBlockRuleCount: builtinBlockRuleCount,
           customScriptRuleCount: customScriptRuleCount,
           blockedNavigationRuleCount: blockedNavigationRuleCount,
+          headerSanitizeRuleCount: headerSanitizeRuleCount,
           cspExemptCount: cspExemptCount,
           supplyChainBlocked: !!settings.declarativeSupplyChain || customScriptRuleCount > 0 || blockedNavigationRuleCount > 0,
           cspHardened: !!settings.dynamicCspHardening,
-          cspMode: settings.cspMode || 'standard'
+          cspMode: settings.cspMode || 'standard',
+          headerSanitizationEnabled: !!settings.stripCrossSiteHeaders,
+          referrerSanitizeMode: settings.referrerSanitizeMode || 'cross_origin_strip'
         });
       });
     });
