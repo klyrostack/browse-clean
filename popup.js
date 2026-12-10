@@ -35,6 +35,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const toggleNotifications = document.getElementById('toggleNotifications');
   const toggleDeclarativeSupplyChain = document.getElementById('toggleDeclarativeSupplyChain');
   const toggleCspHardening = document.getElementById('toggleCspHardening');
+  const toggleHeaderSanitization = document.getElementById('toggleHeaderSanitization');
   const enterpriseBanner = document.getElementById('enterpriseBanner');
 
   const PAM_PROTECTED_KEYS = new Set([
@@ -46,7 +47,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     'clipboardDlp',
     'uploadPasteDlp',
     'declarativeSupplyChain',
-    'dynamicCspHardening'
+    'dynamicCspHardening',
+    'stripCrossSiteHeaders'
   ]);
 
   const toggleMap = {
@@ -68,6 +70,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     uploadPasteDlp: toggleUploadPasteDlp,
     declarativeSupplyChain: toggleDeclarativeSupplyChain,
     dynamicCspHardening: toggleCspHardening,
+    stripCrossSiteHeaders: toggleHeaderSanitization,
     restoreScroll: toggleScroll,
     stopAutoplay: toggleAutoplay,
     blockSurveys: toggleSurveys,
@@ -102,6 +105,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     declarativeSupplyChain: true,
     dynamicCspHardening: true,
     cspMode: 'standard',
+    stripCrossSiteHeaders: true,
+    referrerSanitizeMode: 'cross_origin_strip',
     webAuthnAdminLock: false,
     whitelistedDomains: [],
     customSelectors: []
