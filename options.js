@@ -88,9 +88,12 @@ document.addEventListener('DOMContentLoaded', () => {
   const optDeclarativeSupplyChain = document.getElementById('opt-declarative-supply-chain');
   const optCspHardening = document.getElementById('opt-csp-hardening');
   const optCspMode = document.getElementById('opt-csp-mode');
+  const optHeaderSanitization = document.getElementById('opt-header-sanitization');
+  const optReferrerMode = document.getElementById('opt-referrer-mode');
   const dnrRuleCountVal = document.getElementById('dnrRuleCountVal');
   const dnrStatusVal = document.getElementById('dnrStatusVal');
   const dnrCspModeVal = document.getElementById('dnrCspModeVal');
+  const dnrHeaderSanitizeVal = document.getElementById('dnrHeaderSanitizeVal');
   const auditDnrBtn = document.getElementById('auditDnrBtn');
   const dnrAuditResultBox = document.getElementById('dnrAuditResultBox');
 
@@ -154,6 +157,7 @@ document.addEventListener('DOMContentLoaded', () => {
     webAuthnAdminLock: optWebAuthnPam,
     declarativeSupplyChain: optDeclarativeSupplyChain,
     dynamicCspHardening: optCspHardening,
+    stripCrossSiteHeaders: optHeaderSanitization,
     restoreScroll: optScroll,
     stopAutoplay: optAutoplay,
     blockSurveys: optSurveys,
@@ -170,6 +174,7 @@ document.addEventListener('DOMContentLoaded', () => {
     'uploadPasteDlp',
     'declarativeSupplyChain',
     'dynamicCspHardening',
+    'stripCrossSiteHeaders',
     'webAuthnAdminLock'
   ]);
 
@@ -182,6 +187,7 @@ document.addEventListener('DOMContentLoaded', () => {
     'uploadPasteDlp', 'dlpEnforcementMode', 'dlpCustomPatterns',
     'siemForwarding', 'siemEndpoint', 'siemAuthHeader', 'siemFormat', 'siemBatchSize',
     'webAuthnAdminLock', 'declarativeSupplyChain', 'dynamicCspHardening', 'cspMode',
+    'stripCrossSiteHeaders', 'referrerSanitizeMode',
     'blockedScriptDomains', 'blockedNavigationDomains', 'cspExemptDomains'
   ];
 
@@ -232,6 +238,8 @@ document.addEventListener('DOMContentLoaded', () => {
     declarativeSupplyChain: true,
     dynamicCspHardening: true,
     cspMode: 'standard',
+    stripCrossSiteHeaders: true,
+    referrerSanitizeMode: 'cross_origin_strip',
     blockedScriptDomains: [],
     blockedNavigationDomains: [],
     cspExemptDomains: [],
@@ -328,6 +336,13 @@ document.addEventListener('DOMContentLoaded', () => {
         }
       }
 
+      if (optReferrerMode && currentSettings.referrerSanitizeMode) {
+        optReferrerMode.value = currentSettings.referrerSanitizeMode;
+        if (lockedKeys.includes('referrerSanitizeMode')) {
+          optReferrerMode.disabled = true;
+        }
+      }
+
       updatePamStatus();
       loadDeclarativeDiagnostics();
     });
@@ -366,8 +381,8 @@ document.addEventListener('DOMContentLoaded', () => {
         );
       } else if (key === 'siemForwarding') {
         loadSiemDiagnostics();
-      } else if (key === 'declarativeSupplyChain' || key === 'dynamicCspHardening') {
-        loadDeclarativeDiagnostics();
+      } else if (key === 'declarativeSupplyChain' || key === 'dynamicCspHardening' || key === 'stripCrossSiteHeaders') {
+        setTimeout(loadDeclarativeDiagnostics, 150);
       }
     });
   });
@@ -399,7 +414,23 @@ document.addEventListener('DOMContentLoaded', () => {
       }
       currentSettings.cspMode = optCspMode.value;
       saveSettings();
-      loadDeclarativeDiagnostics();
+      setTimeout(loadDeclarativeDiagnostics, 150);
+    });
+  }
+
+  if (optReferrerMode) {
+    optReferrerMode.addEventListener('change', async () => {
+      const prevMode = currentSettings.referrerSanitizeMode || 'cross_origin_strip';
+      if (prevMode === 'strict_all_strip' && optReferrerMode.value !== 'strict_all_strip') {
+        const authorized = await verifyAdminStepUp();
+        if (!authorized) {
+          optReferrerMode.value = prevMode;
+          return;
+        }
+      }
+      currentSettings.referrerSanitizeMode = optReferrerMode.value;
+      saveSettings();
+      setTimeout(loadDeclarativeDiagnostics, 150);
     });
   }
 
@@ -1130,16 +1161,28 @@ document.addEventListener('DOMContentLoaded', () => {
         };
         const deferredArraySections = [];
 
+        const stringDefaults = {
+          webRtcPolicyMode: 'default_public_interface_only',
+          siemEndpoint: '',
+          siemAuthHeader: '',
+          siemFormat: 'ecs_json',
+          cspMode: 'standard',
+          dlpEnforcementMode: 'block',
+          referrerSanitizeMode: 'cross_origin_strip'
+        };
+
         schemaKeys.forEach(key => {
           if (Object.prototype.hasOwnProperty.call(arrayDefaults, key)) {
             const list = (Array.isArray(currentSettings[key]) && currentSettings[key].length > 0)
               ? currentSettings[key]
               : arrayDefaults[key];
             deferredArraySections.push({ key, list });
-          } else if (['webRtcPolicyMode', 'siemEndpoint', 'siemAuthHeader', 'siemFormat', 'cspMode', 'dlpEnforcementMode'].includes(key)) {
-            const fallback = key === 'cspMode' ? 'standard' : (key === 'dlpEnforcementMode' ? 'block' : '');
-            const val = (currentSettings[key] !== undefined) ? currentSettings[key] : fallback;
-            regContent += `"${key}"="${val}"\r\n`;
+          } else if (Object.prototype.hasOwnProperty.call(stringDefaults, key)) {
+            const rawVal = (currentSettings[key] !== undefined && currentSettings[key] !== '')
+              ? currentSettings[key]
+              : stringDefaults[key];
+            const escapedVal = String(rawVal).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+            regContent += `"${key}"="${escapedVal}"\r\n`;
           } else if (key === 'siemBatchSize') {
             const numVal = (parseInt(currentSettings[key], 10) || 10).toString(16).padStart(8, '0');
             regContent += `"${key}"=dword:${numVal}\r\n`;
@@ -1179,18 +1222,23 @@ document.addEventListener('DOMContentLoaded', () => {
           cspExemptDomains: ['legacy-erp.internal'],
           dlpCustomPatterns: ['CORP-SECRET-[0-9]{6}']
         };
+        const enumDefaults = {
+          cspMode: 'standard',
+          dlpEnforcementMode: 'block',
+          referrerSanitizeMode: 'cross_origin_strip',
+          webRtcPolicyMode: 'default_public_interface_only',
+          siemFormat: 'ecs_json'
+        };
         schemaKeys.forEach(k => {
           if (Object.prototype.hasOwnProperty.call(arrayFallbacks, k)) {
             policyPayload[k] = (Array.isArray(currentSettings[k]) && currentSettings[k].length > 0)
               ? currentSettings[k]
               : arrayFallbacks[k];
-          } else if (k === 'cspMode') {
-            policyPayload[k] = currentSettings[k] || 'standard';
-          } else if (k === 'dlpEnforcementMode') {
-            policyPayload[k] = currentSettings[k] || 'block';
+          } else if (Object.prototype.hasOwnProperty.call(enumDefaults, k)) {
+            policyPayload[k] = currentSettings[k] || enumDefaults[k];
           } else if (k === 'siemBatchSize') {
             policyPayload[k] = parseInt(currentSettings[k], 10) || 10;
-          } else if (['siemEndpoint', 'siemAuthHeader', 'siemFormat', 'webRtcPolicyMode'].includes(k)) {
+          } else if (['siemEndpoint', 'siemAuthHeader'].includes(k)) {
             policyPayload[k] = currentSettings[k] || '';
           } else {
             policyPayload[k] = true;
@@ -1744,6 +1792,15 @@ document.addEventListener('DOMContentLoaded', () => {
           dnrCspModeVal.style.color = '#71717A';
         }
       }
+      if (dnrHeaderSanitizeVal) {
+        if (res.headerSanitizationEnabled) {
+          dnrHeaderSanitizeVal.textContent = res.referrerSanitizeMode === 'strict_all_strip' ? 'Strict Global' : 'Cross-Origin';
+          dnrHeaderSanitizeVal.style.color = '#34D399';
+        } else {
+          dnrHeaderSanitizeVal.textContent = 'Disabled';
+          dnrHeaderSanitizeVal.style.color = '#71717A';
+        }
+      }
     });
   }
 
@@ -1768,12 +1825,14 @@ document.addEventListener('DOMContentLoaded', () => {
           const builtinCount = diag.builtinBlockRuleCount || 0;
           const customScriptCount = diag.customScriptRuleCount || 0;
           const navBlockCount = diag.blockedNavigationRuleCount || 0;
+          const headerSanitizeCount = diag.headerSanitizeRuleCount || 0;
           const cspExemptCount = diag.cspExemptCount || 0;
-          const headerRules = rules.filter(r => r.action && r.action.type === 'modifyHeaders');
+          const cspRuleCount = rules.filter(r => r.id === 2100).length;
 
           const describeRule = (r) => {
             let scope = 'Built-in Supply-Chain';
             if (r.id === 2100) scope = 'Dynamic CSP';
+            else if (r.id === 2201 || r.id === 2202) scope = 'Header/Referrer Sanitization';
             else if (r.id >= 4000) scope = 'Navigation/SaaS Block';
             else if (r.id >= 3000) scope = 'Custom Script Block';
             return `Rule #${r.id} (${scope}): ${escapeHtml(r.action.type.toUpperCase())} [${escapeHtml((r.condition && r.condition.urlFilter) || '*')}]`;
@@ -1786,7 +1845,8 @@ document.addEventListener('DOMContentLoaded', () => {
               Built-in Skimmer Blocks: <strong>${builtinCount}</strong> |
               Managed Script Blocks: <strong>${customScriptCount}</strong> |
               Navigation/SaaS Blocks: <strong>${navBlockCount}</strong> |
-              CSP Rules: <strong>${headerRules.length}</strong> (${escapeHtml(diag.cspMode)}, ${cspExemptCount} exempt)
+              Header Sanitization: <strong>${headerSanitizeCount}</strong> (${escapeHtml(diag.referrerSanitizeMode || 'cross_origin_strip')}) |
+              CSP Rules: <strong>${cspRuleCount}</strong> (${escapeHtml(diag.cspMode)}, ${cspExemptCount} exempt)
             </span>
             <div style="margin-top: 8px; font-family: monospace; font-size: 11px; max-height: 140px; overflow-y: auto; background: rgba(0,0,0,0.3); padding: 6px; border-radius: 4px;">
               ${rules.map(describeRule).join('<br>')}
