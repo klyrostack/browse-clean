@@ -116,7 +116,7 @@ BrowseClean natively integrates with `chrome.storage.managed` via [`managed_sche
 * `cspExemptDomains`: Array of trusted legacy or internal domains excluded from dynamic Content-Security-Policy header injection.
 * `dlpCustomPatterns`: Array of admin-defined regular expression strings enforced across paste, form submission, file-picker, and drag-and-drop DLP inspection.
 * `forcedLockedSettings`: Array of configuration keys that end-users are strictly prohibited from toggling.
-* Any standard module key (`blockCookies`, `blockNewsletters`, `blockChats`, `restoreScroll`, `stopAutoplay`, `blockNotifications`, `blockSurveys`, `unblurContent`, `unlockCopy`, `cleanUrls`, `blockAntiAdblock`, `blockLoginWalls`, `reclaimViewport`, `blockSessionSpies`, `auditLogging`, `antiTamperDlp`, `blockWebRtcLeak`, `blockPhishingSpoofs`, `clipboardDlp`, `uploadPasteDlp`, `dlpEnforcementMode`, `declarativeSupplyChain`, `dynamicCspHardening`, `cspMode`) enforced by enterprise policy overrides local user preferences.
+* Any standard module key (`blockCookies`, `blockNewsletters`, `blockChats`, `restoreScroll`, `stopAutoplay`, `blockNotifications`, `blockSurveys`, `unblurContent`, `unlockCopy`, `cleanUrls`, `blockAntiAdblock`, `blockLoginWalls`, `reclaimViewport`, `blockSessionSpies`, `auditLogging`, `antiTamperDlp`, `blockWebRtcLeak`, `blockPhishingSpoofs`, `clipboardDlp`, `uploadPasteDlp`, `dlpEnforcementMode`, `declarativeSupplyChain`, `dynamicCspHardening`, `cspMode`, `stripCrossSiteHeaders`, `referrerSanitizeMode`) enforced by enterprise policy overrides local user preferences.
 
 ### Deployment Channels
 
@@ -272,7 +272,13 @@ BrowseClean implements **Declarative Supply-Chain Defense & Dynamic CSP Hardenin
    - Supports custom CSP exceptions via `cspExemptDomains` (`excludedRequestDomains`) for legacy internal portals and SSO endpoints.
    - Complies with W3C CSP Level 3 additive header evaluation: browsers enforce the intersection of all declared policies, guaranteeing that defense-in-depth is applied without stripping or breaking the target website's existing CSP.
 
-3. **Live Rules Auditor & Enterprise Governance**:
+3. **Cross-Site Header & Referrer Sanitization (`modifyHeaders`)**:
+   - Strips privacy-leaking request and response headers at the Chromium socket layer (rule IDs `2201`–`2202`), governed by `stripCrossSiteHeaders` and `referrerSanitizeMode`:
+     - **Cross-Origin Only (`cross_origin_strip`)**: Strips `Referer`, `Ping-From`, and high-entropy Client Hints (`Sec-CH-UA-Full-Version*`, `Sec-CH-UA-Platform-Version`, `Sec-CH-UA-Model`, `Sec-CH-UA-Arch`, `Sec-CH-UA-Bitness`) on `thirdParty` requests (preserving same-origin CSRF headers), plus `X-Client-Data` globally.
+     - **Strict Global Strip (`strict_all_strip`)**: Strips `Referer`, `Ping-From`, `X-Client-Data`, and high-entropy `Sec-CH-UA-*` request headers across all requests, and removes `Accept-CH` / `Critical-CH` response headers on frames.
+   - Exempts `whitelistedDomains` via both `excludedInitiatorDomains` and `excludedRequestDomains`.
+
+4. **Live Rules Auditor & Enterprise Governance**:
    - The Options dashboard provides a real-time inspection panel querying `chrome.declarativeNetRequest.getDynamicRules()` to verify active socket rules and CSP status on demand.
    - All supply chain and CSP settings are fully integrated into `managed_schema.json`, GPO `.reg` generators, Google Admin MDM payloads, and the cryptographic SIEM audit pipeline under the `supplyChain` category.
 
