@@ -223,6 +223,23 @@
                 <option value="strict">Strict (+ require-trusted-types-for 'script')</option>
               </select>
             </div>
+            <div style="display: flex; align-items: center; justify-content: space-between; width: 100%; margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--border-subtle);">
+              <div class="row-meta">
+                <span class="row-title" style="font-size: 13px;">Cross-Site Header &amp; Referrer Sanitization</span>
+                <span class="row-desc" style="font-size: 11px;">Declaratively strips cross-origin Referer, X-Client-Data, Ping-From, and high-entropy Client Hints headers at the socket layer.</span>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="opt-header-sanitization" checked>
+                <span class="slider"></span>
+              </label>
+            </div>
+            <div style="display: flex; align-items: center; gap: 12px; margin-top: 4px;">
+              <span style="font-size: 12px; color: var(--text-muted);">Header Sanitization Scope:</span>
+              <select id="opt-referrer-mode" class="select-input" style="background: #18181b; color: #e4e4e7; border: 1px solid var(--border-subtle); border-radius: 4px; padding: 4px 8px; font-size: 12px;">
+                <option value="cross_origin_strip">Cross-Origin Only (Preserves Same-Origin CSRF)</option>
+                <option value="strict_all_strip">Strict Global Strip (+ Removes Accept-CH)</option>
+              </select>
+            </div>
           </div>
 
           <div class="row">
@@ -781,6 +798,10 @@
             <div class="audit-stat-box">
               <span class="audit-stat-val" id="dnrCspModeVal" style="color: #60A5FA;">Standard</span>
               <span class="audit-stat-lbl">CSP Header Injection</span>
+            </div>
+            <div class="audit-stat-box">
+              <span class="audit-stat-val" id="dnrHeaderSanitizeVal" style="color: #34D399;">Cross-Origin</span>
+              <span class="audit-stat-lbl">Referrer &amp; Header Strip</span>
             </div>
           </div>
 
