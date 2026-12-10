@@ -169,6 +169,17 @@
       "type": "string",
       "enum": ["standard", "strict"]
     },
+    "stripCrossSiteHeaders": {
+      "title": "Cross-Site Header & Referrer Sanitization",
+      "description": "Enforce socket-layer stripping of cross-origin Referer, X-Client-Data, Ping-From, and high-entropy Client Hints tracking headers via declarativeNetRequest.",
+      "type": "boolean"
+    },
+    "referrerSanitizeMode": {
+      "title": "Cross-Site Header & Referrer Sanitization Mode",
+      "description": "Header sanitization scope: cross_origin_strip (strips cross-origin Referer and tracking headers while preserving same-origin CSRF) or strict_all_strip (strips Referer and Accept-CH globally).",
+      "type": "string",
+      "enum": ["cross_origin_strip", "strict_all_strip"]
+    },
     "blockedScriptDomains": {
       "title": "Managed Blocked Script & Tracker Domains",
       "description": "List of third-party script, telemetry, and tracker domains blocked at the Chromium socket layer via declarativeNetRequest.",
