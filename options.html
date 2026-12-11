@@ -619,6 +619,88 @@
         </div>
 
         <div class="pane-header" style="margin-top: 36px;">
+          <h1>Fleet Posture Heartbeat &amp; Policy Drift Monitor</h1>
+          <p class="subtitle">Periodic endpoint posture attestation (policy hash, DNR rules, WebRTC socket policy, PAM lock status, audit chain integrity) with automated drift healing and SIEM streaming.</p>
+        </div>
+
+        <div class="card">
+          <div class="audit-status-grid">
+            <div class="audit-stat-box">
+              <span class="audit-stat-val" id="postureStatusVal" style="color: #34D399;">Healthy</span>
+              <span class="audit-stat-lbl">Endpoint Posture</span>
+            </div>
+            <div class="audit-stat-box">
+              <span class="audit-stat-val" id="postureDriftCountVal">0 / 0</span>
+              <span class="audit-stat-lbl">Drifts / Healed</span>
+            </div>
+            <div class="audit-stat-box">
+              <span class="audit-stat-val" id="postureHeartbeatCountVal">0</span>
+              <span class="audit-stat-lbl">Heartbeats Sent</span>
+            </div>
+            <div class="audit-stat-box">
+              <span class="audit-stat-val" id="postureSiemStatusVal">Idle</span>
+              <span class="audit-stat-lbl">SIEM Stream Status</span>
+            </div>
+          </div>
+
+          <div class="row">
+            <div class="row-meta">
+              <span class="row-title">Enable Periodic Posture &amp; Drift Monitor</span>
+              <span class="row-desc">Runs background checks via chrome.alarms to verify DNR rules, WebRTC socket policy, PAM state, and Merkle audit integrity.</span>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="opt-posture-monitoring" checked>
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="row">
+            <div class="row-meta">
+              <span class="row-title">Auto-Heal Policy &amp; Socket Drift</span>
+              <span class="row-desc">Automatically restores drifted DNR rules, WebRTC socket policies, and overridden managed keys back to organizational policy.</span>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="opt-auto-heal-drift" checked>
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="row">
+            <div class="row-meta">
+              <span class="row-title">Stream Posture Reports to SIEM</span>
+              <span class="row-desc">Dispatches structured posture reports to the configured SIEM collector on each heartbeat interval.</span>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="opt-stream-posture-siem" checked>
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="row" style="display: flex; justify-content: space-between; align-items: center;">
+            <div class="row-meta">
+              <span class="row-title">Heartbeat Interval</span>
+              <span class="row-desc">Frequency of periodic endpoint posture verification and SIEM reporting.</span>
+            </div>
+            <select id="opt-posture-interval" class="select-input" style="background: #18181b; color: #e4e4e7; border: 1px solid var(--border-subtle); border-radius: 4px; padding: 4px 8px; font-size: 12px;">
+              <option value="1">Every 1 Minute</option>
+              <option value="5">Every 5 Minutes</option>
+              <option value="15" selected>Every 15 Minutes (Recommended)</option>
+              <option value="30">Every 30 Minutes</option>
+              <option value="60">Every 60 Minutes</option>
+            </select>
+          </div>
+
+          <div class="action-row">
+            <div>
+              <span class="action-title">Verify Posture &amp; Send Heartbeat Now</span>
+              <p class="action-desc">Executes an immediate full posture check, heals any detected configuration drift, and streams a posture event if SIEM forwarding is active.</p>
+            </div>
+            <button id="runPostureCheckBtn" class="btn btn-secondary">Run Posture Check</button>
+          </div>
+          <div id="postureResultBox" class="audit-verify-alert" style="display: none;"></div>
+        </div>
+
+        <div class="pane-header" style="margin-top: 36px;">
           <h1>Zero-Trust Privileged Access Management (WebAuthn / FIDO2)</h1>
           <p class="subtitle">Hardware-backed biometric step-up authentication (Windows Hello, Touch ID, YubiKey) guarding administrative actions against local tampering.</p>
         </div>
