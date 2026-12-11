@@ -52,6 +52,7 @@ BrowseClean requests the minimum permissions required to function locally:
 | `tabs` | Updates the blocked element counter badge on the extension toolbar icon. |
 | `privacy` | Enforces `chrome.privacy.network.webRTCIPHandlingPolicy` (`default_public_interface_only`) to block internal LAN IP leakage at the browser socket level. |
 | `declarativeNetRequest` | Enforces dynamic socket-level network blocking of third-party session scrapers, cryptojackers, and exfiltrators before network packets reach the renderer, and modifies HTTP response headers for dynamic CSP injection. |
+| `alarms` | Schedules periodic Manifest V3 background heartbeats (`chrome.alarms`) for endpoint posture reporting and automated policy drift verification. |
 
 Host permissions (`http://*/*`, `https://*/*`) permit declarative header modification (CSP hardening) and dynamic rule evaluation across web traffic.
 
@@ -116,7 +117,7 @@ BrowseClean natively integrates with `chrome.storage.managed` via [`managed_sche
 * `cspExemptDomains`: Array of trusted legacy or internal domains excluded from dynamic Content-Security-Policy header injection.
 * `dlpCustomPatterns`: Array of admin-defined regular expression strings enforced across paste, form submission, file-picker, and drag-and-drop DLP inspection.
 * `forcedLockedSettings`: Array of configuration keys that end-users are strictly prohibited from toggling.
-* Any standard module key (`blockCookies`, `blockNewsletters`, `blockChats`, `restoreScroll`, `stopAutoplay`, `blockNotifications`, `blockSurveys`, `unblurContent`, `unlockCopy`, `cleanUrls`, `blockAntiAdblock`, `blockLoginWalls`, `reclaimViewport`, `blockSessionSpies`, `auditLogging`, `antiTamperDlp`, `blockWebRtcLeak`, `blockPhishingSpoofs`, `clipboardDlp`, `uploadPasteDlp`, `dlpEnforcementMode`, `declarativeSupplyChain`, `dynamicCspHardening`, `cspMode`, `stripCrossSiteHeaders`, `referrerSanitizeMode`) enforced by enterprise policy overrides local user preferences.
+* Any standard module key (`blockCookies`, `blockNewsletters`, `blockChats`, `restoreScroll`, `stopAutoplay`, `blockNotifications`, `blockSurveys`, `unblurContent`, `unlockCopy`, `cleanUrls`, `blockAntiAdblock`, `blockLoginWalls`, `reclaimViewport`, `blockSessionSpies`, `auditLogging`, `antiTamperDlp`, `blockWebRtcLeak`, `blockPhishingSpoofs`, `clipboardDlp`, `uploadPasteDlp`, `dlpEnforcementMode`, `postureMonitoring`, `postureHeartbeatMinutes`, `autoHealDrift`, `streamPostureToSiem`, `declarativeSupplyChain`, `dynamicCspHardening`, `cspMode`, `stripCrossSiteHeaders`, `referrerSanitizeMode`) enforced by enterprise policy overrides local user preferences.
 
 ### Deployment Channels
 
@@ -212,6 +213,7 @@ BrowseClean bridges client-side endpoint defense with enterprise Security Operat
 - **Resilient Retry Handling**: Outbound failures (network drops, HTTP 4xx/5xx) are automatically caught and retained in memory with exponential retry buffering.
 - **Air-Gapped Compliance Suite**: Direct 1-click export of the active cryptographic ledger into `.ndjson`, `.cef`, and `.log` files from the Options dashboard for air-gapped forensic audits and offline SIEM ingestion.
 - **Canary Heartbeat Probe**: Interactive test harness to verify SSL termination, token authorization, and ingestion pipeline reachability on demand.
+- **Fleet Posture Heartbeat & Policy Drift Monitor**: Powered by `chrome.alarms`, periodically audits the endpoint's canonical `policyHash`, active DNR rule count/IDs, WebRTC socket policy, WebAuthn PAM lock state, and SHA-256 audit chain integrity—automatically healing drifted DNR rules, WebRTC socket policies, and overridden managed keys (`autoHealDrift`) while streaming structured `posture` telemetry to the SIEM collector.
 
 ---
 
