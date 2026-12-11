@@ -32,6 +32,10 @@ const DEFAULT_SETTINGS = {
   siemAuthHeader: '',
   siemFormat: 'ecs_json',
   siemBatchSize: 10,
+  postureMonitoring: true,
+  postureHeartbeatMinutes: 15,
+  autoHealDrift: true,
+  streamPostureToSiem: true,
   webAuthnAdminLock: false,
   declarativeSupplyChain: true,
   dynamicCspHardening: true,
@@ -68,6 +72,7 @@ chrome.runtime.onInstalled.addListener(() => {
   chrome.action.setBadgeBackgroundColor({ color: '#3B82F6' });
   enforceWebRtcPolicy();
   enforceDeclarativeRules();
+  syncPostureAlarm();
 });
 
 // Shortcut commands listener (e.g. Alt+Z for Element Zapper)
@@ -473,6 +478,24 @@ if (chrome.declarativeNetRequest && chrome.declarativeNetRequest.onRuleMatchedDe
   });
 }
 
+function computeExpectedDnrRuleIds(settings) {
+  const ids = [];
+  if (settings.declarativeSupplyChain) {
+    SUPPLY_CHAIN_BLOCK_PATTERNS.forEach(item => ids.push(item.id));
+  }
+  const blockedScripts = normalizeDomainList(settings.blockedScriptDomains, MAX_CUSTOM_DNR_RULES_PER_LIST);
+  blockedScripts.forEach((_, idx) => ids.push(CUSTOM_SCRIPT_RULE_BASE + idx));
+  const blockedNavs = normalizeDomainList(settings.blockedNavigationDomains, MAX_CUSTOM_DNR_RULES_PER_LIST);
+  blockedNavs.forEach((_, idx) => ids.push(CUSTOM_NAV_RULE_BASE + idx));
+  if (settings.dynamicCspHardening) {
+    ids.push(2100);
+  }
+  if (settings.stripCrossSiteHeaders) {
+    ids.push(2201, 2202);
+  }
+  return ids;
+}
+
 // Initial WebRTC socket policy & declarative rules verification at worker startup
 enforceWebRtcPolicy();
 enforceDeclarativeRules();
@@ -499,6 +522,7 @@ if (chrome.storage && chrome.storage.onChanged) {
       resolveEffectiveSettings((effective, lockedKeys, isManaged) => {
         syncWebRtcHandlingPolicy(!!effective.blockWebRtcLeak, effective.webRtcPolicyMode);
         syncDeclarativeSupplyChainRules(effective, effective.whitelistedDomains, true);
+        syncPostureAlarm();
         broadcastPolicyToTabs(effective, lockedKeys, isManaged);
       });
     } else if (area === 'local') {
@@ -506,9 +530,13 @@ if (chrome.storage && chrome.storage.onChanged) {
         attestationKeyPromise = null;
       }
       if (changes.settings) {
+        if (!changes.settings.newValue) {
+          lastDnrPolicySignature = null;
+        }
         resolveEffectiveSettings((effective, lockedKeys, isManaged) => {
           syncWebRtcHandlingPolicy(!!effective.blockWebRtcLeak, effective.webRtcPolicyMode);
           syncDeclarativeSupplyChainRules(effective, effective.whitelistedDomains, true);
+          syncPostureAlarm();
           broadcastPolicyToTabs(effective, lockedKeys, isManaged);
         });
       }
@@ -759,6 +787,7 @@ const SIEM_NAME_MAP = {
   contentFilter: 'Content Filter Modal Removal',
   adminAuth: 'Zero-Trust WebAuthn Admin Authentication',
   supplyChain: 'Declarative Supply-Chain Shield',
+  posture: 'Endpoint Posture & Policy Drift Monitor',
   general: 'Security Shield Intervention'
 };
 
@@ -769,6 +798,7 @@ const SIEM_SEVERITY_MAP = {
   adminAuth: 8,
   supplyChain: 7,
   webRtc: 6,
+  posture: 5,
   clipboardDlp: 5,
   sessionReplay: 4,
   contentFilter: 2,
@@ -786,13 +816,14 @@ function formatAsEcs(entry) {
     contentFilter: { category: ['configuration'], type: ['change'], risk: 20, severity: 1 },
     adminAuth: { category: ['authentication', 'iam'], type: ['access', 'allowed'], risk: 85, severity: 4 },
     supplyChain: { category: ['network', 'security'], type: ['protocol', 'denied'], risk: 80, severity: 4 },
+    posture: { category: ['configuration', 'host'], type: ['info'], risk: 25, severity: 2 },
     general: { category: ['configuration'], type: ['info'], risk: 10, severity: 1 }
   };
   const normCat = normalizeSiemCategory(entry.category);
   const catInfo = categoryMap[normCat] || categoryMap.general;
   const manifestVer = (chrome.runtime && chrome.runtime.getManifest) ? chrome.runtime.getManifest().version : '1.1.0';
 
-  return {
+  const ecsPayload = {
     '@timestamp': entry.timestamp || new Date().toISOString(),
     ecs: { version: '8.11.0' },
     event: {
@@ -804,8 +835,8 @@ function formatAsEcs(entry) {
       outcome: 'success',
       dataset: 'browseclean.audit',
       module: 'endpoint_shield',
-      risk_score: catInfo.risk,
-      severity: catInfo.severity
+      risk_score: (entry.posture && entry.posture.driftsDetected && entry.posture.driftsDetected.length > 0) ? 75 : catInfo.risk,
+      severity: (entry.posture && entry.posture.driftsDetected && entry.posture.driftsDetected.length > 0) ? 4 : catInfo.severity
     },
     service: {
       name: 'browseclean',
@@ -832,6 +863,12 @@ function formatAsEcs(entry) {
       extension_id: chrome.runtime.id || 'browseclean'
     }
   };
+
+  if (entry.posture) {
+    ecsPayload.posture = entry.posture;
+  }
+
+  return ecsPayload;
 }
 
 function formatBatchAsEcsNdjson(entries) {
@@ -878,6 +915,7 @@ function formatAsRfc5424(entry) {
     antiTamper: 84,    // authpriv (10) * 8 + Warning (4)
     supplyChain: 84,   // authpriv (10) * 8 + Warning (4)
     webRtc: 84,        // authpriv (10) * 8 + Warning (4)
+    posture: 85,       // authpriv (10) * 8 + Notice (5)
     clipboardDlp: 85,  // authpriv (10) * 8 + Notice (5)
     sessionReplay: 85, // authpriv (10) * 8 + Notice (5)
     contentFilter: 86  // authpriv (10) * 8 + Info (6)
@@ -923,7 +961,9 @@ const siemStats = {
 };
 
 async function dispatchSiemBatch(events, settings) {
-  if (!settings.siemEndpoint || !Array.isArray(events) || events.length === 0) return;
+  if (!settings.siemEndpoint || !Array.isArray(events) || events.length === 0) {
+    return { ok: false, status: 0, error: 'Missing SIEM endpoint or empty batch' };
+  }
 
   const format = settings.siemFormat || 'ecs_json';
   let payloadBody = '';
@@ -961,12 +1001,14 @@ async function dispatchSiemBatch(events, settings) {
       siemStats.totalDispatched += events.length;
       siemStats.lastDispatchTime = new Date().toISOString();
       siemStats.lastDispatchStatus = `Success (HTTP ${response.status}) at ${new Date().toLocaleTimeString()}`;
+      return { ok: true, status: response.status, error: null };
     } else {
       siemStats.failedDispatched += events.length;
       siemStats.lastDispatchStatus = `Failed (HTTP ${response.status}: ${response.statusText})`;
       if (siemBuffer.length < 200) {
         siemBuffer.unshift(...events);
       }
+      return { ok: false, status: response.status, error: `HTTP ${response.status}: ${response.statusText}` };
     }
   } catch (err) {
     siemStats.failedDispatched += events.length;
@@ -974,8 +1016,265 @@ async function dispatchSiemBatch(events, settings) {
     if (siemBuffer.length < 200) {
       siemBuffer.unshift(...events);
     }
+    return { ok: false, status: 0, error: err.message || 'Endpoint unreachable' };
   }
 }
+
+// Fleet Posture Heartbeat & Policy Drift Monitor
+const POSTURE_ALARM_NAME = 'browseclean_posture_heartbeat';
+
+function syncPostureAlarm() {
+  if (!chrome.alarms || !chrome.alarms.create) return;
+  resolveEffectiveSettings((effective) => {
+    if (!effective.postureMonitoring) {
+      chrome.alarms.clear(POSTURE_ALARM_NAME);
+      return;
+    }
+    const rawMins = parseInt(effective.postureHeartbeatMinutes, 10);
+    const periodInMinutes = Math.max(1, Math.min(1440, Number.isFinite(rawMins) ? rawMins : 15));
+    chrome.alarms.create(POSTURE_ALARM_NAME, { periodInMinutes });
+  });
+}
+
+function getDnrRulesAsync() {
+  return new Promise((resolve) => {
+    if (!chrome.declarativeNetRequest || !chrome.declarativeNetRequest.getDynamicRules) {
+      resolve({ supported: false, rules: [] });
+      return;
+    }
+    chrome.declarativeNetRequest.getDynamicRules((rules) => {
+      resolve({ supported: true, rules: Array.isArray(rules) ? rules : [] });
+    });
+  });
+}
+
+function getWebRtcSocketStateAsync() {
+  return new Promise((resolve) => {
+    if (!chrome.privacy || !chrome.privacy.network || !chrome.privacy.network.webRTCIPHandlingPolicy) {
+      resolve({ supported: false, value: 'unsupported', levelOfControl: 'not_controllable' });
+      return;
+    }
+    try {
+      chrome.privacy.network.webRTCIPHandlingPolicy.get({}, (details) => {
+        resolve({
+          supported: true,
+          value: (details && details.value) ? details.value : 'unknown',
+          levelOfControl: (details && details.levelOfControl) ? details.levelOfControl : 'unknown'
+        });
+      });
+    } catch (e) {
+      resolve({ supported: false, value: 'error', levelOfControl: 'not_controllable' });
+    }
+  });
+}
+
+function runPostureHeartbeat(options) {
+  const opts = options || {};
+  return new Promise((resolve) => {
+    resolveEffectiveSettings(async (effective, lockedKeys, isManaged, managedSettings) => {
+      const timestamp = new Date().toISOString();
+      const localData = await new Promise((r) => {
+        chrome.storage.local.get(['settings', 'auditLog', 'webAuthnCredential', 'pamPassphraseHash', 'postureStats'], r);
+      });
+
+      const rawLocalSettings = localData.settings || {};
+      const auditLog = localData.auditLog || [];
+      const sanitizedEffective = Object.assign({}, effective);
+      delete sanitizedEffective.siemAuthHeader;
+      const policyHash = await computeSha256(canonicalizeJson({
+        settings: sanitizedEffective,
+        lockedKeys: lockedKeys || [],
+        isManaged: !!isManaged
+      }));
+
+      // 1. Check DNR rules drift
+      const dnrInfo = await getDnrRulesAsync();
+      const expectedDnrIds = computeExpectedDnrRuleIds(effective);
+      const actualDnrIds = dnrInfo.rules.map(r => r.id);
+      const missingDnrIds = expectedDnrIds.filter(id => !actualDnrIds.includes(id));
+      const dnrDrift = dnrInfo.supported && (missingDnrIds.length > 0 || actualDnrIds.length !== expectedDnrIds.length);
+
+      // 2. Check WebRTC socket policy drift
+      const validRtcModes = ['default_public_interface_only', 'disable_non_proxied_udp'];
+      const expectedWebRtc = effective.blockWebRtcLeak
+        ? (validRtcModes.includes(effective.webRtcPolicyMode) ? effective.webRtcPolicyMode : 'default_public_interface_only')
+        : 'default';
+      const rtcState = await getWebRtcSocketStateAsync();
+      const webRtcDrift = rtcState.supported &&
+        rtcState.levelOfControl !== 'not_controllable' &&
+        rtcState.value !== expectedWebRtc;
+
+      // 3. Check PAM lock status & managed policy overrides in local storage
+      const managedOverrideKeys = [];
+      if (isManaged && managedSettings) {
+        (lockedKeys || []).forEach((k) => {
+          if (k === 'forcedLockedSettings' || !Object.prototype.hasOwnProperty.call(managedSettings, k)) return;
+          if (Array.isArray(managedSettings[k])) return; // array policies union intentionally
+          if (Object.prototype.hasOwnProperty.call(rawLocalSettings, k) && rawLocalSettings[k] !== managedSettings[k]) {
+            managedOverrideKeys.push(k);
+          }
+        });
+      }
+
+      const pamStatus = {
+        enabled: !!effective.webAuthnAdminLock,
+        credentialEnrolled: !!localData.webAuthnCredential,
+        passphraseConfigured: !!localData.pamPassphraseHash,
+        managedEnforced: (lockedKeys || []).includes('webAuthnAdminLock')
+      };
+
+      // 4. Verify audit chain integrity
+      const auditVerification = await verifyAuditLogChain(auditLog);
+
+      const driftsDetected = [];
+      if (dnrDrift) {
+        driftsDetected.push({
+          type: 'dnr_rule_drift',
+          details: `Expected ${expectedDnrIds.length} DNR rules, observed ${actualDnrIds.length} (missing ${missingDnrIds.length})`
+        });
+      }
+      if (webRtcDrift) {
+        driftsDetected.push({
+          type: 'webrtc_socket_drift',
+          details: `Expected WebRTC policy '${expectedWebRtc}', observed '${rtcState.value}'`
+        });
+      }
+      if (managedOverrideKeys.length > 0) {
+        driftsDetected.push({
+          type: 'managed_policy_override_drift',
+          details: `Local storage diverged from managed policy for keys: ${managedOverrideKeys.join(', ')}`
+        });
+      }
+      if (!auditVerification.valid) {
+        driftsDetected.push({
+          type: 'audit_chain_integrity_compromised',
+          details: auditVerification.reason || 'Hash chain verification failed'
+        });
+      }
+
+      // 5. Heal repairable drift automatically when autoHealDrift is enabled
+      const driftsHealed = [];
+      if (driftsDetected.length > 0 && effective.autoHealDrift) {
+        if (dnrDrift) {
+          syncDeclarativeSupplyChainRules(effective, effective.whitelistedDomains, false);
+          await dnrSyncQueue;
+          driftsHealed.push('dnr_rule_drift');
+        }
+        if (webRtcDrift) {
+          syncWebRtcHandlingPolicy(!!effective.blockWebRtcLeak, effective.webRtcPolicyMode);
+          driftsHealed.push('webrtc_socket_drift');
+        }
+        if (managedOverrideKeys.length > 0) {
+          const repairedSettings = Object.assign({}, rawLocalSettings);
+          managedOverrideKeys.forEach((k) => {
+            repairedSettings[k] = managedSettings[k];
+          });
+          await new Promise((r) => chrome.storage.local.set({ settings: repairedSettings }, r));
+          driftsHealed.push('managed_policy_override_drift');
+        }
+      }
+
+      if (driftsDetected.length > 0) {
+        appendAuditLogEntry({
+          domain: 'browseclean.endpoint',
+          category: 'posture',
+          action: driftsHealed.length > 0 ? 'policy_drift_healed' : 'policy_drift_detected',
+          details: `Drifts=[${driftsDetected.map(d => d.type).join(', ')}]; Healed=[${driftsHealed.join(', ') || 'none'}]`
+        });
+      }
+
+      const finalDnrInfo = (driftsHealed.includes('dnr_rule_drift')) ? await getDnrRulesAsync() : dnrInfo;
+      const finalStatus = driftsDetected.length === 0
+        ? 'healthy'
+        : (driftsHealed.length === driftsDetected.length ? 'healed' : 'drift_detected');
+
+      const postureReport = {
+        timestamp: timestamp,
+        extensionId: chrome.runtime.id,
+        extensionVersion: (chrome.runtime && chrome.runtime.getManifest) ? chrome.runtime.getManifest().version : '1.1.0',
+        status: finalStatus,
+        isManaged: !!isManaged,
+        policyHash: policyHash,
+        dnrRuleCount: finalDnrInfo.rules.length,
+        expectedDnrRuleCount: expectedDnrIds.length,
+        webRtcSocketPolicy: driftsHealed.includes('webrtc_socket_drift') ? expectedWebRtc : rtcState.value,
+        expectedWebRtcPolicy: expectedWebRtc,
+        pamLockStatus: pamStatus,
+        auditChainIntegrity: {
+          valid: auditVerification.valid,
+          chainLength: auditVerification.chainLength,
+          rootHash: auditVerification.rootHash
+        },
+        driftsDetected: driftsDetected,
+        driftsHealed: driftsHealed
+      };
+
+      const prevStats = localData.postureStats || {
+        totalHeartbeats: 0,
+        totalDriftsDetected: 0,
+        totalDriftsHealed: 0,
+        lastHeartbeatAt: null,
+        lastSiemPostureStatus: 'Not Dispatched'
+      };
+
+      const updatedStats = {
+        totalHeartbeats: (prevStats.totalHeartbeats || 0) + 1,
+        totalDriftsDetected: (prevStats.totalDriftsDetected || 0) + driftsDetected.length,
+        totalDriftsHealed: (prevStats.totalDriftsHealed || 0) + driftsHealed.length,
+        lastHeartbeatAt: timestamp,
+        lastSiemPostureStatus: prevStats.lastSiemPostureStatus || 'Idle'
+      };
+
+      const shouldStreamSiem = (opts.triggerSiem !== false) &&
+        effective.streamPostureToSiem &&
+        effective.siemForwarding &&
+        effective.siemEndpoint;
+
+      if (shouldStreamSiem) {
+        const postureDetails = `Posture=${finalStatus} policyHash=${policyHash.slice(0, 12)} dnr=${postureReport.dnrRuleCount}/${expectedDnrIds.length} webRtc=${postureReport.webRtcSocketPolicy} pam=${pamStatus.enabled} chainValid=${auditVerification.valid} drifts=${driftsDetected.length} healed=${driftsHealed.length}`;
+        const postureEvent = {
+          sequence: 0,
+          id: 'posture_' + Date.now().toString(36),
+          timestamp: timestamp,
+          domain: 'browseclean.endpoint',
+          category: 'posture',
+          action: driftsDetected.length > 0 ? 'posture_drift_report' : 'posture_heartbeat',
+          details: postureDetails,
+          prevHash: auditVerification.rootHash || GENESIS_HASH,
+          entryHash: await computeSha256(`posture|${timestamp}|${policyHash}|${finalStatus}`),
+          posture: postureReport
+        };
+        const siemRes = await dispatchSiemBatch([postureEvent], effective);
+        updatedStats.lastSiemPostureStatus = siemRes.ok
+          ? `Success (HTTP ${siemRes.status}) at ${new Date().toLocaleTimeString()}`
+          : `Failed (${siemRes.error || 'Dispatch error'})`;
+      } else if (!effective.siemForwarding || !effective.siemEndpoint) {
+        updatedStats.lastSiemPostureStatus = 'SIEM Not Configured';
+      } else if (!effective.streamPostureToSiem) {
+        updatedStats.lastSiemPostureStatus = 'SIEM Streaming Paused';
+      }
+
+      await new Promise((r) => {
+        chrome.storage.local.set({
+          lastPostureReport: postureReport,
+          postureStats: updatedStats
+        }, r);
+      });
+
+      resolve({ report: postureReport, stats: updatedStats });
+    });
+  });
+}
+
+if (chrome.alarms && chrome.alarms.onAlarm) {
+  chrome.alarms.onAlarm.addListener((alarm) => {
+    if (alarm && alarm.name === POSTURE_ALARM_NAME) {
+      runPostureHeartbeat({ triggerSiem: true });
+    }
+  });
+}
+
+syncPostureAlarm();
 
 function queueSiemEvent(entry, settings) {
   if (!settings.siemForwarding || !settings.siemEndpoint) return;
@@ -1248,13 +1547,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         'reclaimViewport', 'blockSessionSpies', 'auditLogging', 'antiTamperDlp',
         'blockWebRtcLeak', 'webRtcPolicyMode', 'blockPhishingSpoofs', 'clipboardDlp',
         'siemForwarding', 'siemEndpoint', 'siemAuthHeader', 'siemFormat', 'siemBatchSize',
+        'postureMonitoring', 'postureHeartbeatMinutes', 'autoHealDrift', 'streamPostureToSiem',
         'webAuthnAdminLock', 'declarativeSupplyChain', 'dynamicCspHardening', 'cspMode',
         'stripCrossSiteHeaders', 'referrerSanitizeMode',
         'blockedScriptDomains', 'blockedNavigationDomains', 'cspExemptDomains',
         'uploadPasteDlp', 'dlpEnforcementMode', 'dlpCustomPatterns'
       ];
-      const payloadToHash = JSON.stringify({ settings, lockedKeys, isManaged });
-      const policyHash = await computeSha256(payloadToHash);
+      const sanitizedForHash = Object.assign({}, settings);
+      delete sanitizedForHash.siemAuthHeader;
+      const policyHash = await computeSha256(canonicalizeJson({
+        settings: sanitizedForHash,
+        lockedKeys: lockedKeys || [],
+        isManaged: !!isManaged
+      }));
 
       let webRtcPolicy = 'unsupported';
       if (chrome.privacy && chrome.privacy.network && chrome.privacy.network.webRTCIPHandlingPolicy) {
@@ -1468,6 +1773,37 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         });
       });
     });
+    return true;
+  }
+
+  // Fleet Posture Heartbeat & Policy Drift Monitor
+  if (message.action === 'getPostureDiagnostics') {
+    resolveEffectiveSettings((settings, lockedKeys) => {
+      chrome.storage.local.get(['lastPostureReport', 'postureStats'], (res) => {
+        sendResponse({
+          enabled: !!settings.postureMonitoring,
+          intervalMinutes: parseInt(settings.postureHeartbeatMinutes, 10) || 15,
+          autoHealDrift: !!settings.autoHealDrift,
+          streamPostureToSiem: !!settings.streamPostureToSiem,
+          report: res.lastPostureReport || null,
+          stats: res.postureStats || {
+            totalHeartbeats: 0,
+            totalDriftsDetected: 0,
+            totalDriftsHealed: 0,
+            lastHeartbeatAt: null,
+            lastSiemPostureStatus: 'Not Dispatched'
+          },
+          lockedKeys: lockedKeys || []
+        });
+      });
+    });
+    return true;
+  }
+
+  if (message.action === 'runPostureHeartbeatNow') {
+    runPostureHeartbeat({ triggerSiem: message.triggerSiem !== false })
+      .then((result) => sendResponse(result))
+      .catch((err) => sendResponse({ error: err.message || 'Posture check failed' }));
     return true;
   }
 });
