@@ -148,6 +148,26 @@
       "description": "Number of audit events buffered before dispatching an HTTP POST to the SIEM collector (1-100).",
       "type": "integer"
     },
+    "postureMonitoring": {
+      "title": "Enable Fleet Posture Heartbeat & Drift Monitor",
+      "description": "Enforce periodic endpoint posture verification (policy hash, DNR rules, WebRTC socket policy, PAM status, audit chain integrity) and drift detection.",
+      "type": "boolean"
+    },
+    "postureHeartbeatMinutes": {
+      "title": "Posture Heartbeat Interval (Minutes)",
+      "description": "Periodic interval in minutes (1-1440) for running endpoint posture checks and streaming reports to SIEM.",
+      "type": "integer"
+    },
+    "autoHealDrift": {
+      "title": "Auto-Heal Policy & Socket Drift",
+      "description": "Automatically repair drifted DNR rules, WebRTC socket policies, and tampered managed policy keys in local storage.",
+      "type": "boolean"
+    },
+    "streamPostureToSiem": {
+      "title": "Stream Posture Heartbeats to SIEM",
+      "description": "Periodically stream structured endpoint posture reports to the configured enterprise SIEM collector.",
+      "type": "boolean"
+    },
     "webAuthnAdminLock": {
       "title": "Enforce WebAuthn Admin Step-Up",
       "description": "Enforce biometric or hardware security key user verification before allowing administrative operations.",
