@@ -74,6 +74,17 @@ document.addEventListener('DOMContentLoaded', () => {
   const testSiemBtn = document.getElementById('testSiemBtn');
   const siemTestResultBox = document.getElementById('siemTestResultBox');
 
+  const postureStatusVal = document.getElementById('postureStatusVal');
+  const postureDriftCountVal = document.getElementById('postureDriftCountVal');
+  const postureHeartbeatCountVal = document.getElementById('postureHeartbeatCountVal');
+  const postureSiemStatusVal = document.getElementById('postureSiemStatusVal');
+  const optPostureMonitoring = document.getElementById('opt-posture-monitoring');
+  const optAutoHealDrift = document.getElementById('opt-auto-heal-drift');
+  const optStreamPostureSiem = document.getElementById('opt-stream-posture-siem');
+  const optPostureInterval = document.getElementById('opt-posture-interval');
+  const runPostureCheckBtn = document.getElementById('runPostureCheckBtn');
+  const postureResultBox = document.getElementById('postureResultBox');
+
   const enterprisePolicyStatusVal = document.getElementById('enterprisePolicyStatusVal');
   const enterpriseEnforcedKeysVal = document.getElementById('enterpriseEnforcedKeysVal');
   const enterprisePolicyHashVal = document.getElementById('enterprisePolicyHashVal');
@@ -158,6 +169,9 @@ document.addEventListener('DOMContentLoaded', () => {
     declarativeSupplyChain: optDeclarativeSupplyChain,
     dynamicCspHardening: optCspHardening,
     stripCrossSiteHeaders: optHeaderSanitization,
+    postureMonitoring: optPostureMonitoring,
+    autoHealDrift: optAutoHealDrift,
+    streamPostureToSiem: optStreamPostureSiem,
     restoreScroll: optScroll,
     stopAutoplay: optAutoplay,
     blockSurveys: optSurveys,
@@ -175,6 +189,8 @@ document.addEventListener('DOMContentLoaded', () => {
     'declarativeSupplyChain',
     'dynamicCspHardening',
     'stripCrossSiteHeaders',
+    'postureMonitoring',
+    'autoHealDrift',
     'webAuthnAdminLock'
   ]);
 
@@ -186,6 +202,7 @@ document.addEventListener('DOMContentLoaded', () => {
     'blockWebRtcLeak', 'webRtcPolicyMode', 'blockPhishingSpoofs', 'clipboardDlp',
     'uploadPasteDlp', 'dlpEnforcementMode', 'dlpCustomPatterns',
     'siemForwarding', 'siemEndpoint', 'siemAuthHeader', 'siemFormat', 'siemBatchSize',
+    'postureMonitoring', 'postureHeartbeatMinutes', 'autoHealDrift', 'streamPostureToSiem',
     'webAuthnAdminLock', 'declarativeSupplyChain', 'dynamicCspHardening', 'cspMode',
     'stripCrossSiteHeaders', 'referrerSanitizeMode',
     'blockedScriptDomains', 'blockedNavigationDomains', 'cspExemptDomains'
@@ -234,6 +251,10 @@ document.addEventListener('DOMContentLoaded', () => {
     siemAuthHeader: '',
     siemFormat: 'ecs_json',
     siemBatchSize: 10,
+    postureMonitoring: true,
+    postureHeartbeatMinutes: 15,
+    autoHealDrift: true,
+    streamPostureToSiem: true,
     webAuthnAdminLock: false,
     declarativeSupplyChain: true,
     dynamicCspHardening: true,
@@ -343,8 +364,16 @@ document.addEventListener('DOMContentLoaded', () => {
         }
       }
 
+      if (optPostureInterval) {
+        optPostureInterval.value = String(currentSettings.postureHeartbeatMinutes || 15);
+        if (lockedKeys.includes('postureHeartbeatMinutes')) {
+          optPostureInterval.disabled = true;
+        }
+      }
+
       updatePamStatus();
       loadDeclarativeDiagnostics();
+      loadPostureDiagnostics();
     });
   }
 
@@ -383,9 +412,19 @@ document.addEventListener('DOMContentLoaded', () => {
         loadSiemDiagnostics();
       } else if (key === 'declarativeSupplyChain' || key === 'dynamicCspHardening' || key === 'stripCrossSiteHeaders') {
         setTimeout(loadDeclarativeDiagnostics, 150);
+      } else if (key === 'postureMonitoring' || key === 'autoHealDrift' || key === 'streamPostureToSiem') {
+        setTimeout(loadPostureDiagnostics, 150);
       }
     });
   });
+
+  if (optPostureInterval) {
+    optPostureInterval.addEventListener('change', () => {
+      currentSettings.postureHeartbeatMinutes = parseInt(optPostureInterval.value, 10) || 15;
+      saveSettings();
+      setTimeout(loadPostureDiagnostics, 150);
+    });
+  }
 
   if (optDlpMode) {
     optDlpMode.addEventListener('change', async () => {
@@ -1183,8 +1222,9 @@ document.addEventListener('DOMContentLoaded', () => {
               : stringDefaults[key];
             const escapedVal = String(rawVal).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
             regContent += `"${key}"="${escapedVal}"\r\n`;
-          } else if (key === 'siemBatchSize') {
-            const numVal = (parseInt(currentSettings[key], 10) || 10).toString(16).padStart(8, '0');
+          } else if (key === 'siemBatchSize' || key === 'postureHeartbeatMinutes') {
+            const fallbackInt = key === 'postureHeartbeatMinutes' ? 15 : 10;
+            const numVal = (parseInt(currentSettings[key], 10) || fallbackInt).toString(16).padStart(8, '0');
             regContent += `"${key}"=dword:${numVal}\r\n`;
           } else {
             regContent += `"${key}"=dword:00000001\r\n`;
@@ -1236,8 +1276,8 @@ document.addEventListener('DOMContentLoaded', () => {
               : arrayFallbacks[k];
           } else if (Object.prototype.hasOwnProperty.call(enumDefaults, k)) {
             policyPayload[k] = currentSettings[k] || enumDefaults[k];
-          } else if (k === 'siemBatchSize') {
-            policyPayload[k] = parseInt(currentSettings[k], 10) || 10;
+          } else if (k === 'siemBatchSize' || k === 'postureHeartbeatMinutes') {
+            policyPayload[k] = parseInt(currentSettings[k], 10) || (k === 'postureHeartbeatMinutes' ? 15 : 10);
           } else if (['siemEndpoint', 'siemAuthHeader'].includes(k)) {
             policyPayload[k] = currentSettings[k] || '';
           } else {
@@ -1347,7 +1387,7 @@ document.addEventListener('DOMContentLoaded', () => {
           webrtcAuditResultBox.innerHTML = `
             <strong>Zero-Trust WebRTC Audit Passed:</strong> Zero private LAN or internal IP addresses leaked.<br>
             <span style="font-size: 11px; opacity: 0.9;">
-              Chromium Socket Policy: <strong>${socketPolicy}</strong> |
+              Chromium Socket Policy: <strong>${escapeHtml(socketPolicy)}</strong> |
               SDP Sanitization: <strong>Verified Clean</strong> |
               Private IP Leaks: <strong>0 (Protected)</strong>
             </span>
@@ -1355,7 +1395,7 @@ document.addEventListener('DOMContentLoaded', () => {
         } else {
           webrtcAuditResultBox.className = 'audit-verify-alert danger';
           webrtcAuditResultBox.innerHTML = `
-            <strong>WebRTC Anomaly Detected:</strong> Internal IP leakage detected: ${uniqueLeaks.join(', ')}<br>
+            <strong>WebRTC Anomaly Detected:</strong> Internal IP leakage detected: ${escapeHtml(uniqueLeaks.join(', '))}<br>
             <span style="font-size: 11px; opacity: 0.9;">Ensure WebRTC Private LAN IP Leak Shield is enabled.</span>
           `;
         }
@@ -1375,13 +1415,16 @@ document.addEventListener('DOMContentLoaded', () => {
       if (siemStatusVal) {
         if (!res.forwardingEnabled) {
           siemStatusVal.textContent = 'Disabled';
+          siemStatusVal.title = 'Disabled';
           siemStatusVal.style.color = '#71717A';
         } else if (res.stats && res.stats.lastDispatchStatus) {
           const status = res.stats.lastDispatchStatus;
           siemStatusVal.textContent = status.startsWith('Success') ? 'Streaming' : status.slice(0, 16);
+          siemStatusVal.title = status;
           siemStatusVal.style.color = status.startsWith('Success') ? '#34D399' : '#F87171';
         } else {
           siemStatusVal.textContent = 'Active (Idle)';
+          siemStatusVal.title = 'Active (Idle)';
           siemStatusVal.style.color = '#60A5FA';
         }
       }
@@ -1413,21 +1456,114 @@ document.addEventListener('DOMContentLoaded', () => {
           siemTestResultBox.innerHTML = `
             <strong>SIEM Connection Verified:</strong> Successfully delivered cryptographic heartbeat.<br>
             <span style="font-size: 11px; opacity: 0.9;">
-              Status: <strong>HTTP ${res.status}</strong> |
-              Latency: <strong>${res.latencyMs} ms</strong> |
+              Status: <strong>HTTP ${escapeHtml(res.status)}</strong> |
+              Latency: <strong>${escapeHtml(res.latencyMs)} ms</strong> |
               Payload Verified: <strong>Accepted by Ingestion Engine</strong>
             </span>
           `;
         } else {
           siemTestResultBox.className = 'audit-verify-alert danger';
           siemTestResultBox.innerHTML = `
-            <strong>SIEM Delivery Failure:</strong> ${res ? (res.error || 'Connection rejected') : 'Endpoint unreachable'}<br>
+            <strong>SIEM Delivery Failure:</strong> ${escapeHtml(res ? (res.error || 'Connection rejected') : 'Endpoint unreachable')}<br>
             <span style="font-size: 11px; opacity: 0.9;">
               Ensure the collector endpoint is online, SSL certificates are valid, and authorization tokens match your SIEM profile.
             </span>
           `;
         }
         loadSiemDiagnostics();
+      });
+    });
+  }
+
+  function renderPostureSummary(report, stats, enabled) {
+    if (postureHeartbeatCountVal) {
+      postureHeartbeatCountVal.textContent = String((stats && stats.totalHeartbeats) || 0);
+    }
+    if (postureDriftCountVal) {
+      const det = (stats && stats.totalDriftsDetected) || 0;
+      const healed = (stats && stats.totalDriftsHealed) || 0;
+      postureDriftCountVal.textContent = `${det} / ${healed}`;
+      postureDriftCountVal.style.color = det > healed ? '#F87171' : (det > 0 ? '#F59E0B' : '#34D399');
+    }
+    if (postureStatusVal) {
+      if (!enabled) {
+        postureStatusVal.textContent = 'Paused';
+        postureStatusVal.style.color = '#71717A';
+      } else if (!report) {
+        postureStatusVal.textContent = 'Pending';
+        postureStatusVal.style.color = '#60A5FA';
+      } else if (report.status === 'healthy') {
+        postureStatusVal.textContent = 'Healthy';
+        postureStatusVal.style.color = '#34D399';
+      } else if (report.status === 'healed') {
+        postureStatusVal.textContent = 'Healed';
+        postureStatusVal.style.color = '#F59E0B';
+      } else {
+        postureStatusVal.textContent = 'Drift Alert';
+        postureStatusVal.style.color = '#F87171';
+      }
+    }
+    if (postureSiemStatusVal) {
+      const siemSt = (stats && stats.lastSiemPostureStatus) || 'Idle';
+      postureSiemStatusVal.textContent = siemSt.startsWith('Success') ? 'Streamed' : siemSt.slice(0, 16);
+      postureSiemStatusVal.title = siemSt;
+      postureSiemStatusVal.style.color = siemSt.startsWith('Success')
+        ? '#34D399'
+        : (siemSt.startsWith('Failed') ? '#F87171' : '#60A5FA');
+    }
+  }
+
+  function loadPostureDiagnostics() {
+    chrome.runtime.sendMessage({ action: 'getPostureDiagnostics' }, (res) => {
+      if (!res) return;
+      renderPostureSummary(res.report, res.stats, res.enabled);
+    });
+  }
+
+  if (runPostureCheckBtn) {
+    runPostureCheckBtn.addEventListener('click', () => {
+      runPostureCheckBtn.disabled = true;
+      runPostureCheckBtn.textContent = 'Checking Posture...';
+      if (postureResultBox) {
+        postureResultBox.style.display = 'block';
+        postureResultBox.className = 'audit-verify-alert';
+        postureResultBox.textContent = 'Collecting policy hash, DNR rule count, WebRTC socket policy, PAM lock status, and audit chain integrity...';
+      }
+
+      chrome.runtime.sendMessage({ action: 'runPostureHeartbeatNow', triggerSiem: true }, (res) => {
+        runPostureCheckBtn.disabled = false;
+        runPostureCheckBtn.textContent = 'Run Posture Check';
+        if (!postureResultBox) return;
+
+        if (!res || res.error || !res.report) {
+          postureResultBox.className = 'audit-verify-alert danger';
+          postureResultBox.innerHTML = `<strong>Posture Check Error:</strong> ${escapeHtml((res && res.error) || 'Failed to evaluate posture')}`;
+          return;
+        }
+
+        const r = res.report;
+        renderPostureSummary(r, res.stats, true);
+        loadAuditMetrics();
+        loadSiemDiagnostics();
+        loadDeclarativeDiagnostics();
+
+        const isClean = r.status === 'healthy';
+        const isHealed = r.status === 'healed';
+        postureResultBox.className = `audit-verify-alert ${isClean ? 'success' : (isHealed ? 'info' : 'danger')}`;
+        const driftLines = (r.driftsDetected || []).length > 0
+          ? `<div style="margin-top:6px;font-size:11px;">Drifts: ${r.driftsDetected.map(d => escapeHtml(`${d.type}: ${d.details}`)).join(' | ')} (Healed: ${escapeHtml((r.driftsHealed || []).join(', ') || 'none')})</div>`
+          : '';
+        postureResultBox.innerHTML = `
+          <strong>Endpoint Posture ${isClean ? 'Verified Healthy' : (isHealed ? 'Drift Auto-Healed' : 'Drift Detected')}:</strong>
+          Policy Hash <code>${escapeHtml((r.policyHash || '').slice(0, 16))}...</code><br>
+          <span style="font-size: 11px; opacity: 0.9;">
+            DNR Rules: <strong>${r.dnrRuleCount}/${r.expectedDnrRuleCount}</strong> |
+            WebRTC Socket: <strong>${escapeHtml(r.webRtcSocketPolicy)}</strong> |
+            PAM Lock: <strong>${r.pamLockStatus && r.pamLockStatus.enabled ? 'Enabled' : 'Disabled'}</strong> |
+            Audit Chain: <strong>${r.auditChainIntegrity && r.auditChainIntegrity.valid ? 'Valid' : 'Compromised'} (${r.auditChainIntegrity ? r.auditChainIntegrity.chainLength : 0} blocks)</strong>
+          </span>
+          ${driftLines}
+        `;
       });
     });
   }
@@ -2131,6 +2267,7 @@ document.addEventListener('DOMContentLoaded', () => {
   loadEnterpriseDiagnostics();
   loadPerformanceDiagnostics();
   loadSiemDiagnostics();
+  loadPostureDiagnostics();
   loadDeclarativeDiagnostics();
   updatePamStatus();
 });
