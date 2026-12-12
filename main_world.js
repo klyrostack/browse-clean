@@ -1,0 +1,630 @@
+/**
+ * BrowseClean - Main World Security & DLP Shield
+ * Executed at document_start in world: "MAIN" to bypass strict page CSP
+ * without inline <script> injection.
+ */
+(function () {
+  'use strict';
+
+  if (window.__bc_main_world_active) return;
+  window.__bc_main_world_active = true;
+
+  const currentHostname = (window.location && window.location.hostname)
+    ? window.location.hostname.toLowerCase()
+    : '';
+
+  const CONFERENCING_DOMAINS = [
+    'meet.google.com',
+    'zoom.us',
+    'teams.microsoft.com',
+    'webex.com',
+    'discord.com',
+    'slack.com',
+    'chime.aws'
+  ];
+
+  let cachedWhitelist = false;
+  try {
+    cachedWhitelist = sessionStorage.getItem('__bc_whitelisted') === 'true';
+  } catch (e) {}
+
+  const state = {
+    active: !cachedWhitelist,
+    blockSessionSpies: true,
+    antiTamperDlp: true,
+    blockWebRtcLeak: true,
+    uploadPasteDlp: true,
+    dlpEnforcementMode: 'block',
+    dlpCustomPatterns: [],
+    whitelistedDomains: []
+  };
+
+  function isHostWhitelisted() {
+    if (!state.active) return true;
+    if (!currentHostname || !Array.isArray(state.whitelistedDomains)) return false;
+    return state.whitelistedDomains.some((d) => {
+      if (typeof d !== 'string') return false;
+      const clean = d.trim().toLowerCase();
+      return clean && (currentHostname === clean || currentHostname.endsWith('.' + clean));
+    });
+  }
+
+  function isConferencingHost() {
+    return CONFERENCING_DOMAINS.some(
+      (d) => currentHostname === d || currentHostname.endsWith('.' + d)
+    );
+  }
+
+  // 1. Anti-Tamper Prototype Hardening
+  function applyAntiTamper() {
+    if (!state.active || !state.antiTamperDlp || window.__bc_tamper_shield_active) return;
+    window.__bc_tamper_shield_active = true;
+
+    try {
+      Object.defineProperty(Object.prototype, '__bc_hardened', {
+        value: true,
+        writable: false,
+        configurable: false
+      });
+    } catch (e) {}
+
+    try {
+      const origQS = Document.prototype.querySelector;
+      const origQSA = Document.prototype.querySelectorAll;
+      Object.defineProperty(Document.prototype, '__bc_orig_qs', {
+        value: origQS,
+        writable: false,
+        configurable: false
+      });
+      Object.defineProperty(Document.prototype, '__bc_orig_qsa', {
+        value: origQSA,
+        writable: false,
+        configurable: false
+      });
+    } catch (e) {}
+  }
+
+  // 2. Session Replay Spy Global Stubs
+  function applySessionSpyStubs() {
+    if (!state.active || !state.blockSessionSpies || window.__bc_spy_stubs_active) return;
+    window.__bc_spy_stubs_active = true;
+
+    const noop = () => {};
+    const noopProxy = new Proxy(noop, {
+      get: () => noopProxy,
+      apply: () => undefined
+    });
+    const fallbackValues = {};
+    const freezeGlobal = (name) => {
+      try {
+        if (Object.prototype.hasOwnProperty.call(window, name)) {
+          fallbackValues[name] = window[name];
+        }
+        Object.defineProperty(window, name, {
+          get: () => {
+            if (state.active && state.blockSessionSpies && !isHostWhitelisted()) {
+              return noopProxy;
+            }
+            return fallbackValues[name];
+          },
+          set: (val) => {
+            if (!(state.active && state.blockSessionSpies && !isHostWhitelisted())) {
+              fallbackValues[name] = val;
+            }
+          },
+          configurable: true
+        });
+      } catch (e) {}
+    };
+    ['hj', '_hjSettings', 'FS', 'LogRocket', 'clarity', 'smartlook', '__insp', '_mfq', 'CE2'].forEach(freezeGlobal);
+  }
+
+  // 3. WebRTC & Private LAN IP Leak Virtualization
+  const PRIVATE_IP_REGEX = /^(10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3}|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}|0\.0\.0\.0|fe80:[0-9a-fA-F:]*|fc00:[0-9a-fA-F:]*|fd00:[0-9a-fA-F:]*|::1|::ffff:(?:10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.))/i;
+
+  function isPrivateOrSuspicious(candidateStr) {
+    if (!candidateStr || typeof candidateStr !== 'string') return false;
+    if (PRIVATE_IP_REGEX.test(candidateStr)) return true;
+    const parts = candidateStr.split(' ');
+    for (let i = 0; i < parts.length; i++) {
+      if (PRIVATE_IP_REGEX.test(parts[i])) return true;
+    }
+    return false;
+  }
+
+  function sanitizeSdp(sdp) {
+    if (!sdp || typeof sdp !== 'string') return { sdp, modified: false };
+    const lines = sdp.split(/\r\n|\n/);
+    const sanitizedLines = [];
+    let modified = false;
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (line.startsWith('a=candidate:')) {
+        if (isPrivateOrSuspicious(line)) {
+          modified = true;
+          continue;
+        }
+      } else if (line.startsWith('c=IN IP4 ')) {
+        const ip = line.slice(9).trim();
+        if (PRIVATE_IP_REGEX.test(ip)) {
+          sanitizedLines.push('c=IN IP4 0.0.0.0');
+          modified = true;
+          continue;
+        }
+      }
+      sanitizedLines.push(line);
+    }
+
+    return { sdp: sanitizedLines.join('\r\n'), modified };
+  }
+
+  function dispatchWebRtcIntervention(detail) {
+    try {
+      window.dispatchEvent(new CustomEvent('__bc_webrtc_intervention', { detail }));
+    } catch (e) {}
+  }
+
+  function shouldEnforceWebRtc() {
+    return state.active && state.blockWebRtcLeak && !isHostWhitelisted() && !isConferencingHost();
+  }
+
+  function installWebRtcShield() {
+    if (window.__bc_webrtc_shield_active || isConferencingHost() || isHostWhitelisted()) return;
+    const OrigPeerConnection = window.RTCPeerConnection || window.webkitRTCPeerConnection || window.mozRTCPeerConnection;
+    if (!OrigPeerConnection) return;
+
+    window.__bc_webrtc_shield_active = true;
+
+    function ProxiedPeerConnection(configuration, constraints) {
+      let safeConfig = configuration;
+      if (shouldEnforceWebRtc() && safeConfig && Array.isArray(safeConfig.iceServers) && safeConfig.iceServers.length > 0) {
+        safeConfig = Object.assign({}, configuration, { iceServers: [] });
+        dispatchWebRtcIntervention('Suppressed untrusted STUN servers');
+      }
+
+      const pc = new OrigPeerConnection(safeConfig, constraints);
+
+      const origCreateOffer = pc.createOffer;
+      pc.createOffer = function () {
+        return origCreateOffer.apply(this, arguments).then((desc) => {
+          if (shouldEnforceWebRtc() && desc && desc.sdp) {
+            const res = sanitizeSdp(desc.sdp);
+            if (res.modified) {
+              dispatchWebRtcIntervention('Scrubbed internal LAN IP candidates from WebRTC offer SDP');
+              try {
+                return new RTCSessionDescription({ type: desc.type, sdp: res.sdp });
+              } catch (e) {
+                desc.sdp = res.sdp;
+              }
+            }
+          }
+          return desc;
+        });
+      };
+
+      const origCreateAnswer = pc.createAnswer;
+      pc.createAnswer = function () {
+        return origCreateAnswer.apply(this, arguments).then((desc) => {
+          if (shouldEnforceWebRtc() && desc && desc.sdp) {
+            const res = sanitizeSdp(desc.sdp);
+            if (res.modified) {
+              dispatchWebRtcIntervention('Scrubbed internal LAN IP candidates from WebRTC answer SDP');
+              try {
+                return new RTCSessionDescription({ type: desc.type, sdp: res.sdp });
+              } catch (e) {
+                desc.sdp = res.sdp;
+              }
+            }
+          }
+          return desc;
+        });
+      };
+
+      const origSetLocalDescription = pc.setLocalDescription;
+      pc.setLocalDescription = function (desc) {
+        if (shouldEnforceWebRtc() && desc && desc.sdp) {
+          const res = sanitizeSdp(desc.sdp);
+          if (res.modified) {
+            dispatchWebRtcIntervention('Sanitized internal LAN IP before setLocalDescription');
+            try {
+              arguments[0] = new RTCSessionDescription({ type: desc.type, sdp: res.sdp });
+            } catch (e) {
+              desc.sdp = res.sdp;
+            }
+          }
+        }
+        return origSetLocalDescription.apply(this, arguments);
+      };
+
+      const origSetRemoteDescription = pc.setRemoteDescription;
+      pc.setRemoteDescription = function (desc) {
+        if (shouldEnforceWebRtc() && desc && desc.sdp) {
+          const res = sanitizeSdp(desc.sdp);
+          if (res.modified) {
+            dispatchWebRtcIntervention('Sanitized internal LAN IP before setRemoteDescription');
+            try {
+              arguments[0] = new RTCSessionDescription({ type: desc.type, sdp: res.sdp });
+            } catch (e) {
+              desc.sdp = res.sdp;
+            }
+          }
+        }
+        return origSetRemoteDescription.apply(this, arguments);
+      };
+
+      const origAddIceCandidate = pc.addIceCandidate;
+      pc.addIceCandidate = function (candidate, successCallback) {
+        if (shouldEnforceWebRtc() && candidate) {
+          const candStr = typeof candidate === 'string' ? candidate : (candidate.candidate || '');
+          if (isPrivateOrSuspicious(candStr)) {
+            dispatchWebRtcIntervention('Dropped private LAN candidate in addIceCandidate');
+            if (typeof successCallback === 'function') successCallback();
+            return Promise.resolve();
+          }
+        }
+        return origAddIceCandidate.apply(this, arguments);
+      };
+
+      function virtualizeSdpGetter(target, prop) {
+        const origDescriptor = Object.getOwnPropertyDescriptor(OrigPeerConnection.prototype, prop);
+        if (origDescriptor && origDescriptor.get) {
+          Object.defineProperty(target, prop, {
+            get: function () {
+              const desc = origDescriptor.get.call(this);
+              if (shouldEnforceWebRtc() && desc && desc.sdp) {
+                const res = sanitizeSdp(desc.sdp);
+                if (res.modified) {
+                  try {
+                    return new RTCSessionDescription({ type: desc.type, sdp: res.sdp });
+                  } catch (e) {
+                    desc.sdp = res.sdp;
+                  }
+                }
+              }
+              return desc;
+            },
+            configurable: true,
+            enumerable: true
+          });
+        }
+      }
+
+      [
+        'localDescription', 'currentLocalDescription', 'pendingLocalDescription',
+        'remoteDescription', 'currentRemoteDescription', 'pendingRemoteDescription'
+      ].forEach((p) => virtualizeSdpGetter(pc, p));
+
+      let userCandidateHandler = null;
+      Object.defineProperty(pc, 'onicecandidate', {
+        get: () => userCandidateHandler,
+        set: (fn) => {
+          if (typeof fn !== 'function') {
+            userCandidateHandler = null;
+            return;
+          }
+          userCandidateHandler = function (event) {
+            if (shouldEnforceWebRtc() && event && event.candidate && event.candidate.candidate) {
+              if (isPrivateOrSuspicious(event.candidate.candidate)) {
+                dispatchWebRtcIntervention('Neutralized private LAN ICE candidate: ' + event.candidate.candidate.slice(0, 35));
+                return fn.call(this, new RTCPeerConnectionIceEvent('icecandidate', { candidate: null }));
+              }
+            }
+            return fn.apply(this, arguments);
+          };
+        },
+        configurable: true,
+        enumerable: true
+      });
+
+      const origAddEventListener = pc.addEventListener;
+      pc.addEventListener = function (type, listener, options) {
+        if (type === 'icecandidate' && typeof listener === 'function') {
+          const wrappedListener = function (event) {
+            if (shouldEnforceWebRtc() && event && event.candidate && event.candidate.candidate) {
+              if (isPrivateOrSuspicious(event.candidate.candidate)) {
+                dispatchWebRtcIntervention('Neutralized private LAN ICE candidate in event listener');
+                return;
+              }
+            }
+            return listener.apply(this, arguments);
+          };
+          return origAddEventListener.call(this, type, wrappedListener, options);
+        }
+        return origAddEventListener.apply(this, arguments);
+      };
+
+      const origGetStats = pc.getStats;
+      pc.getStats = function () {
+        return origGetStats.apply(this, arguments).then((statsReport) => {
+          try {
+            if (shouldEnforceWebRtc() && statsReport && typeof statsReport.forEach === 'function') {
+              const sanitized = new Map();
+              statsReport.forEach((report, id) => {
+                if (report && (report.type === 'local-candidate' || report.type === 'remote-candidate' || report.type === 'candidate-pair')) {
+                  const cloned = Object.assign({}, report);
+                  if (cloned.ip && PRIVATE_IP_REGEX.test(cloned.ip)) {
+                    cloned.ip = '0.0.0.0';
+                    dispatchWebRtcIntervention('Scrubbed internal LAN IP from getStats report');
+                  }
+                  if (cloned.address && PRIVATE_IP_REGEX.test(cloned.address)) {
+                    cloned.address = '0.0.0.0';
+                    dispatchWebRtcIntervention('Scrubbed internal LAN address from getStats report');
+                  }
+                  sanitized.set(id, cloned);
+                } else {
+                  sanitized.set(id, report);
+                }
+              });
+              return sanitized;
+            }
+          } catch (e) {}
+          return statsReport;
+        });
+      };
+
+      return pc;
+    }
+
+    ProxiedPeerConnection.prototype = OrigPeerConnection.prototype;
+    if (OrigPeerConnection.generateCertificate) {
+      ProxiedPeerConnection.generateCertificate = OrigPeerConnection.generateCertificate.bind(OrigPeerConnection);
+    }
+
+    try {
+      window.RTCPeerConnection = ProxiedPeerConnection;
+      if (window.webkitRTCPeerConnection) window.webkitRTCPeerConnection = ProxiedPeerConnection;
+      if (window.mozRTCPeerConnection) window.mozRTCPeerConnection = ProxiedPeerConnection;
+    } catch (e) {}
+
+    try {
+      const OrigIceCandidate = window.RTCIceCandidate;
+      if (OrigIceCandidate) {
+        function ProxiedIceCandidate(initDict) {
+          if (shouldEnforceWebRtc() && initDict && initDict.candidate && isPrivateOrSuspicious(initDict.candidate)) {
+            dispatchWebRtcIntervention('Sanitized candidate in RTCIceCandidate constructor');
+            initDict = Object.assign({}, initDict, { candidate: '' });
+          }
+          return new OrigIceCandidate(initDict);
+        }
+        ProxiedIceCandidate.prototype = OrigIceCandidate.prototype;
+        window.RTCIceCandidate = ProxiedIceCandidate;
+      }
+    } catch (e) {}
+
+    try {
+      const origIframeContentWindow = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow');
+      if (origIframeContentWindow && origIframeContentWindow.get) {
+        Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', {
+          get: function () {
+            const win = origIframeContentWindow.get.call(this);
+            if (win && !win.__bc_webrtc_shield_active && shouldEnforceWebRtc()) {
+              try {
+                win.RTCPeerConnection = ProxiedPeerConnection;
+                if (win.webkitRTCPeerConnection) win.webkitRTCPeerConnection = ProxiedPeerConnection;
+                if (win.mozRTCPeerConnection) win.mozRTCPeerConnection = ProxiedPeerConnection;
+                win.__bc_webrtc_shield_active = true;
+              } catch (e) {}
+            }
+            return win;
+          },
+          configurable: true,
+          enumerable: true
+        });
+      }
+    } catch (e) {}
+  }
+
+  // 4. Outbound Network Exfiltration DLP (fetch, XHR, sendBeacon)
+  const BUILTIN_DLP_DETECTORS = [
+    { label: 'AWS Access Key', regex: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/ },
+    { label: 'GitHub Token', regex: /\bgh[pousr]_[A-Za-z0-9_]{36,}\b/ },
+    { label: 'AI / API Secret Key', regex: /\bsk-(?:proj-|ant-)?[a-zA-Z0-9_-]{20,}\b/ },
+    { label: 'Google API Key', regex: /\bAIza[0-9A-Za-z\-_]{35}\b/ },
+    { label: 'Slack Token', regex: /\bxox[baprs]-[0-9A-Za-z-]{10,}\b/ },
+    { label: 'Stripe Live Key', regex: /\b(?:sk|rk)_live_[0-9a-zA-Z]{24,}\b/ },
+    { label: 'PEM Private Key', regex: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----/ },
+    { label: 'Bearer Token', regex: /\bBearer\s+[a-zA-Z0-9_\-\.]{40,}\b/ },
+    { label: 'JWT Token', regex: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/ },
+    { label: 'Database Credentials URI', regex: /\b(?:postgres|postgresql|mysql|mongodb(?:\+srv)?|redis):\/\/[^:\s]+:[^@\s]+@[^\s]+/i },
+    { label: 'US SSN (PII)', regex: /\b(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b/ }
+  ];
+  const CARD_CANDIDATE_REGEX = /\b(?:\d[ -]*?){13,19}\b/g;
+  const HIGH_RISK_FILENAME_REGEX = /(?:^|\/)(?:\.env(?:\..+)?|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|credentials\.json|service-account[^/]*\.json|.*secrets.*\.(?:json|ya?ml|env|txt)|[^/]+\.(?:pem|key|p12|pfx|kdbx)|\.npmrc|\.pypirc|\.netrc)$/i;
+
+  let cachedCustomPatternSig = '';
+  let cachedCustomRegexes = [];
+
+  function isLuhnValid(digits) {
+    if (digits.length < 13 || digits.length > 19) return false;
+    let sum = 0;
+    let alternate = false;
+    for (let i = digits.length - 1; i >= 0; i--) {
+      let n = parseInt(digits[i], 10);
+      if (Number.isNaN(n)) return false;
+      if (alternate) {
+        n *= 2;
+        if (n > 9) n -= 9;
+      }
+      sum += n;
+      alternate = !alternate;
+    }
+    return sum % 10 === 0;
+  }
+
+  function getCompiledCustomRegexes() {
+    const rawList = Array.isArray(state.dlpCustomPatterns) ? state.dlpCustomPatterns : [];
+    const sig = JSON.stringify(rawList);
+    if (sig === cachedCustomPatternSig) return cachedCustomRegexes;
+    cachedCustomPatternSig = sig;
+    cachedCustomRegexes = [];
+
+    rawList.forEach((raw, idx) => {
+      if (typeof raw !== 'string') return;
+      const trimmed = raw.trim();
+      if (!trimmed || trimmed.length > 512) return;
+      try {
+        let pattern = trimmed;
+        let flags = 'i';
+        const slashMatch = trimmed.match(/^\/(.+)\/([a-z]*)$/i);
+        if (slashMatch) {
+          pattern = slashMatch[1];
+          flags = slashMatch[2].replace(/[gy]/g, '') || '';
+        }
+        cachedCustomRegexes.push({
+          label: `Custom Policy Regex #${idx + 1}`,
+          regex: new RegExp(pattern, flags)
+        });
+      } catch (e) {}
+    });
+    return cachedCustomRegexes;
+  }
+
+  function scanTextForSecrets(text) {
+    if (typeof text !== 'string' || !text) return null;
+    const sample = text.length > 524288 ? text.slice(0, 524288) : text;
+
+    for (const detector of BUILTIN_DLP_DETECTORS) {
+      if (detector.regex.test(sample)) return detector.label;
+    }
+
+    CARD_CANDIDATE_REGEX.lastIndex = 0;
+    let match;
+    while ((match = CARD_CANDIDATE_REGEX.exec(sample)) !== null) {
+      const digits = match[0].replace(/\D/g, '');
+      if (isLuhnValid(digits)) return 'Payment Card (PCI)';
+    }
+
+    for (const custom of getCompiledCustomRegexes()) {
+      if (custom.regex.test(sample)) return custom.label;
+    }
+    return null;
+  }
+
+  function inspectBodySync(body) {
+    if (!body) return null;
+    if (typeof body === 'string') return scanTextForSecrets(body);
+    if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams) {
+      return scanTextForSecrets(body.toString());
+    }
+    if (typeof FormData !== 'undefined' && body instanceof FormData) {
+      for (const pair of body.entries()) {
+        const val = pair[1];
+        if (typeof val === 'string') {
+          const hit = scanTextForSecrets(val);
+          if (hit) return hit;
+        } else if (val && typeof val.name === 'string' && HIGH_RISK_FILENAME_REGEX.test(val.name)) {
+          return `High-Risk Credential File (${val.name})`;
+        }
+      }
+    }
+    return null;
+  }
+
+  function isCrossOriginOrRemoteTarget(targetUrl) {
+    try {
+      const resolved = new URL(targetUrl, window.location.href);
+      return resolved.protocol === 'http:' || resolved.protocol === 'https:';
+    } catch (e) {
+      return true;
+    }
+  }
+
+  function notifyDlpExfiltration(vector, matchLabel, targetUrl) {
+    const blocked = state.dlpEnforcementMode !== 'audit';
+    let destHost = currentHostname;
+    try {
+      destHost = new URL(targetUrl, window.location.href).hostname || currentHostname;
+    } catch (e) {}
+    try {
+      window.dispatchEvent(new CustomEvent('__bc_dlp_intervention', {
+        detail: JSON.stringify({
+          vector,
+          matchLabel,
+          blocked,
+          extraInfo: destHost
+        })
+      }));
+    } catch (e) {}
+    return blocked;
+  }
+
+  function installNetworkExfiltrationGuard() {
+    if (window.__bc_net_dlp_active) return;
+    window.__bc_net_dlp_active = true;
+
+    if (typeof window.fetch === 'function') {
+      const origFetch = window.fetch;
+      window.fetch = function (input, init) {
+        if (state.active && state.uploadPasteDlp && !isHostWhitelisted()) {
+          const urlStr = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+          const body = (init && init.body !== undefined) ? init.body : null;
+          if (body && isCrossOriginOrRemoteTarget(urlStr)) {
+            const matchLabel = inspectBodySync(body);
+            if (matchLabel && notifyDlpExfiltration('network_fetch', matchLabel, urlStr)) {
+              return Promise.reject(new TypeError(`BrowseClean DLP blocked outbound fetch containing ${matchLabel}`));
+            }
+          }
+        }
+        return origFetch.apply(this, arguments);
+      };
+    }
+
+    if (typeof XMLHttpRequest !== 'undefined' && XMLHttpRequest.prototype) {
+      const origOpen = XMLHttpRequest.prototype.open;
+      const origSend = XMLHttpRequest.prototype.send;
+
+      XMLHttpRequest.prototype.open = function (method, url) {
+        this.__bc_url = typeof url === 'string' ? url : String(url || '');
+        return origOpen.apply(this, arguments);
+      };
+
+      XMLHttpRequest.prototype.send = function (body) {
+        if (state.active && state.uploadPasteDlp && !isHostWhitelisted() && body) {
+          const urlStr = this.__bc_url || '';
+          if (isCrossOriginOrRemoteTarget(urlStr)) {
+            const matchLabel = inspectBodySync(body);
+            if (matchLabel && notifyDlpExfiltration('network_xhr', matchLabel, urlStr)) {
+              throw new Error(`BrowseClean DLP blocked outbound XHR containing ${matchLabel}`);
+            }
+          }
+        }
+        return origSend.apply(this, arguments);
+      };
+    }
+
+    if (navigator && typeof navigator.sendBeacon === 'function') {
+      const origBeacon = navigator.sendBeacon.bind(navigator);
+      navigator.sendBeacon = function (url, data) {
+        if (state.active && state.uploadPasteDlp && !isHostWhitelisted() && data) {
+          const matchLabel = inspectBodySync(data);
+          if (matchLabel && notifyDlpExfiltration('network_beacon', matchLabel, url)) {
+            return false;
+          }
+        }
+        return origBeacon(url, data);
+      };
+    }
+  }
+
+  // Receive configuration updates from isolated-world engine.js
+  window.addEventListener('__bc_config_sync', (e) => {
+    try {
+      const parsed = typeof e.detail === 'string' ? JSON.parse(e.detail) : e.detail;
+      if (!parsed || typeof parsed !== 'object') return;
+      Object.assign(state, parsed);
+      if (state.active && !isHostWhitelisted()) {
+        applyAntiTamper();
+        applySessionSpyStubs();
+        installWebRtcShield();
+      }
+    } catch (err) {}
+  });
+
+  if (state.active) {
+    applyAntiTamper();
+    applySessionSpyStubs();
+    installWebRtcShield();
+    installNetworkExfiltrationGuard();
+  }
+})();
