@@ -957,6 +957,22 @@
     </main>
   </div>
 
+  <!-- Accessible In-Page PAM Passphrase Modal (replaces window.prompt) -->
+  <div id="pamPassphraseModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="pamModalTitle" aria-describedby="pamModalDesc" hidden>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="pamModalTitle">Master Admin Step-Up Authentication</h3>
+      </div>
+      <p id="pamModalDesc" class="modal-desc">Enter your Master Admin Passphrase to unlock Privileged Access Management.</p>
+      <input type="password" id="pamModalInput" class="modal-input" autocomplete="current-password" placeholder="Enter Master Admin Passphrase">
+      <div id="pamModalError" class="modal-error" role="alert" aria-live="polite" hidden></div>
+      <div class="modal-actions">
+        <button type="button" id="pamModalCancelBtn" class="btn btn-secondary">Cancel</button>
+        <button type="button" id="pamModalConfirmBtn" class="btn btn-primary">Verify Passphrase</button>
+      </div>
+    </div>
+  </div>
+
   <script src="options.js"></script>
 </body>
 </html>
