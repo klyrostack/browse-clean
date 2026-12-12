@@ -526,8 +526,11 @@ if (chrome.storage && chrome.storage.onChanged) {
         broadcastPolicyToTabs(effective, lockedKeys, isManaged);
       });
     } else if (area === 'local') {
-      if (changes.attestationKeypair && !changes.attestationKeypair.newValue) {
+      if ((changes.attestationKeypair && !changes.attestationKeypair.newValue) ||
+          (changes.attestationPublicMeta && !changes.attestationPublicMeta.newValue)) {
         attestationKeyPromise = null;
+        inMemoryAttestationKeypair = null;
+        idbClearKeypair();
       }
       if (changes.settings) {
         if (!changes.settings.newValue) {
@@ -576,37 +579,125 @@ function arrayBufferToBase64(buffer) {
 }
 
 let attestationKeyPromise = null;
+let inMemoryAttestationKeypair = null;
+
+const CRYPTO_DB_NAME = 'browseclean_crypto';
+const CRYPTO_STORE_NAME = 'keys';
+const ATTESTATION_RECORD_KEY = 'attestationKeypair';
+
+function openCryptoDb() {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('IndexedDB unavailable'));
+      return;
+    }
+    const req = indexedDB.open(CRYPTO_DB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(CRYPTO_STORE_NAME)) {
+        db.createObjectStore(CRYPTO_STORE_NAME);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('Failed to open IndexedDB'));
+  });
+}
+
+async function idbGetKeypair() {
+  if (typeof indexedDB === 'undefined') return inMemoryAttestationKeypair;
+  try {
+    const db = await openCryptoDb();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(CRYPTO_STORE_NAME, 'readonly');
+      const req = tx.objectStore(CRYPTO_STORE_NAME).get(ATTESTATION_RECORD_KEY);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => reject(req.error);
+      tx.oncomplete = () => db.close();
+    });
+  } catch (e) {
+    return inMemoryAttestationKeypair;
+  }
+}
+
+async function idbPutKeypair(record) {
+  inMemoryAttestationKeypair = record;
+  if (typeof indexedDB === 'undefined') return;
+  try {
+    const db = await openCryptoDb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(CRYPTO_STORE_NAME, 'readwrite');
+      const req = tx.objectStore(CRYPTO_STORE_NAME).put(record, ATTESTATION_RECORD_KEY);
+      req.onsuccess = () => resolve();
+      req.onerror = () => reject(req.error);
+      tx.oncomplete = () => db.close();
+    });
+  } catch (e) {}
+}
+
+function idbClearKeypair() {
+  inMemoryAttestationKeypair = null;
+  if (typeof indexedDB === 'undefined') return Promise.resolve();
+  return openCryptoDb()
+    .then((db) => new Promise((resolve) => {
+      const tx = db.transaction(CRYPTO_STORE_NAME, 'readwrite');
+      tx.objectStore(CRYPTO_STORE_NAME).delete(ATTESTATION_RECORD_KEY);
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve();
+      };
+    }))
+    .catch(() => {});
+}
+
+async function persistPublicAttestationMeta(meta) {
+  await new Promise((resolve) => {
+    chrome.storage.local.set({
+      attestationPublicMeta: {
+        algorithm: meta.algorithm,
+        keyId: meta.keyId,
+        keyFingerprint: meta.keyFingerprint,
+        createdAt: meta.createdAt,
+        publicKeyJwk: meta.publicKeyJwk
+      }
+    }, () => {
+      if (chrome.storage.local.remove) {
+        chrome.storage.local.remove(['attestationKeypair'], resolve);
+      } else {
+        resolve();
+      }
+    });
+  });
+}
 
 async function createAndStoreAttestationKeypair() {
+  // Generate non-extractable ECDSA P-256 private key (extractable: false)
   const keyPair = await crypto.subtle.generateKey(
     { name: 'ECDSA', namedCurve: 'P-256' },
-    true,
+    false,
     ['sign', 'verify']
   );
   const publicKeyJwk = await crypto.subtle.exportKey('jwk', keyPair.publicKey);
-  const privateKeyJwk = await crypto.subtle.exportKey('jwk', keyPair.privateKey);
   const keyFingerprint = await computeSha256(canonicalizeJson(publicKeyJwk));
   const keyId = keyFingerprint.slice(0, 16);
   const createdAt = new Date().toISOString();
 
-  const stored = {
+  const record = {
     algorithm: 'ECDSA-P256-SHA256',
     keyId: keyId,
     keyFingerprint: keyFingerprint,
     createdAt: createdAt,
     publicKeyJwk: publicKeyJwk,
-    privateKeyJwk: privateKeyJwk
-  };
-
-  await new Promise((resolve) => {
-    chrome.storage.local.set({ attestationKeypair: stored }, resolve);
-  });
-
-  return {
-    ...stored,
     publicKey: keyPair.publicKey,
     privateKey: keyPair.privateKey
   };
+
+  await idbPutKeypair(record);
+  await persistPublicAttestationMeta(record);
+  return record;
 }
 
 function ensureAttestationKeypair(forceRotate) {
@@ -616,36 +707,45 @@ function ensureAttestationKeypair(forceRotate) {
 
   const promise = (async () => {
     if (!forceRotate) {
+      const idbRecord = await idbGetKeypair();
+      if (idbRecord && idbRecord.privateKey && idbRecord.publicKeyJwk) {
+        return idbRecord;
+      }
+
+      // Migrate any legacy JWK keypair out of chrome.storage.local into non-extractable IndexedDB storage
       const res = await new Promise((resolve) => {
         chrome.storage.local.get(['attestationKeypair'], resolve);
       });
-      const saved = res && res.attestationKeypair;
-      if (saved && saved.publicKeyJwk && saved.privateKeyJwk) {
+      const legacy = res && res.attestationKeypair;
+      if (legacy && legacy.publicKeyJwk && legacy.privateKeyJwk) {
         try {
           const publicKey = await crypto.subtle.importKey(
             'jwk',
-            saved.publicKeyJwk,
+            legacy.publicKeyJwk,
             { name: 'ECDSA', namedCurve: 'P-256' },
             true,
             ['verify']
           );
           const privateKey = await crypto.subtle.importKey(
             'jwk',
-            saved.privateKeyJwk,
+            legacy.privateKeyJwk,
             { name: 'ECDSA', namedCurve: 'P-256' },
             false,
             ['sign']
           );
-          const keyFingerprint = saved.keyFingerprint || (await computeSha256(canonicalizeJson(saved.publicKeyJwk)));
-          return {
+          const keyFingerprint = legacy.keyFingerprint || (await computeSha256(canonicalizeJson(legacy.publicKeyJwk)));
+          const migrated = {
             algorithm: 'ECDSA-P256-SHA256',
-            keyId: saved.keyId || keyFingerprint.slice(0, 16),
+            keyId: legacy.keyId || keyFingerprint.slice(0, 16),
             keyFingerprint: keyFingerprint,
-            createdAt: saved.createdAt || new Date().toISOString(),
-            publicKeyJwk: saved.publicKeyJwk,
+            createdAt: legacy.createdAt || new Date().toISOString(),
+            publicKeyJwk: legacy.publicKeyJwk,
             publicKey: publicKey,
             privateKey: privateKey
           };
+          await idbPutKeypair(migrated);
+          await persistPublicAttestationMeta(migrated);
+          return migrated;
         } catch (e) {}
       }
     }
@@ -950,9 +1050,11 @@ function formatBatchAsRfc5424(entries) {
   return entries.map(formatAsRfc5424).join('\n');
 }
 
-// In-Memory Forwarder Queue & HTTP Pipeline
-let siemBuffer = [];
+// Persistent SIEM Forwarder Queue & HTTPS-Enforced HTTP Pipeline
+const SIEM_RETRY_ALARM_NAME = 'browseclean_siem_retry';
+const MAX_SIEM_QUEUE_SIZE = 200;
 let siemFlushTimeout = null;
+let siemQueueChain = Promise.resolve();
 const siemStats = {
   totalDispatched: 0,
   failedDispatched: 0,
@@ -960,9 +1062,58 @@ const siemStats = {
   lastDispatchStatus: 'Idle'
 };
 
-async function dispatchSiemBatch(events, settings) {
-  if (!settings.siemEndpoint || !Array.isArray(events) || events.length === 0) {
-    return { ok: false, status: 0, error: 'Missing SIEM endpoint or empty batch' };
+function validateSiemEndpoint(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+    return { valid: false, error: 'SIEM Ingestion Endpoint URL is empty.' };
+  }
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol === 'https:') {
+      return { valid: true, url: parsed.toString() };
+    }
+    if (parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '[::1]')) {
+      return { valid: true, url: parsed.toString() };
+    }
+    return { valid: false, error: 'Insecure SIEM endpoint rejected: HTTPS is required (http:// is only permitted for localhost).' };
+  } catch (e) {
+    return { valid: false, error: 'Invalid SIEM Ingestion Endpoint URL format.' };
+  }
+}
+
+function getPersistedSiemQueue() {
+  return new Promise((resolve) => {
+    chrome.storage.local.get(['siemPendingQueue'], (res) => {
+      resolve(Array.isArray(res && res.siemPendingQueue) ? res.siemPendingQueue : []);
+    });
+  });
+}
+
+function setPersistedSiemQueue(queue) {
+  const trimmed = Array.isArray(queue) ? queue.slice(0, MAX_SIEM_QUEUE_SIZE) : [];
+  return new Promise((resolve) => {
+    chrome.storage.local.set({ siemPendingQueue: trimmed }, () => {
+      if (chrome.alarms && chrome.alarms.create) {
+        if (trimmed.length > 0) {
+          chrome.alarms.create(SIEM_RETRY_ALARM_NAME, { periodInMinutes: 1 });
+        } else {
+          chrome.alarms.clear(SIEM_RETRY_ALARM_NAME);
+        }
+      }
+      resolve(trimmed);
+    });
+  });
+}
+
+async function dispatchSiemBatch(events, settings, options) {
+  const opts = options || {};
+  if (!Array.isArray(events) || events.length === 0) {
+    return { ok: false, status: 0, error: 'Empty SIEM batch' };
+  }
+
+  const endpointCheck = validateSiemEndpoint(settings.siemEndpoint);
+  if (!endpointCheck.valid) {
+    siemStats.lastDispatchStatus = endpointCheck.error;
+    return { ok: false, status: 0, error: endpointCheck.error };
   }
 
   const format = settings.siemFormat || 'ecs_json';
@@ -991,7 +1142,7 @@ async function dispatchSiemBatch(events, settings) {
   }
 
   try {
-    const response = await fetch(settings.siemEndpoint, {
+    const response = await fetch(endpointCheck.url, {
       method: 'POST',
       headers: headers,
       body: payloadBody
@@ -1005,19 +1156,48 @@ async function dispatchSiemBatch(events, settings) {
     } else {
       siemStats.failedDispatched += events.length;
       siemStats.lastDispatchStatus = `Failed (HTTP ${response.status}: ${response.statusText})`;
-      if (siemBuffer.length < 200) {
-        siemBuffer.unshift(...events);
+      if (!opts.skipRequeue) {
+        const existing = await getPersistedSiemQueue();
+        await setPersistedSiemQueue([...events, ...existing]);
       }
       return { ok: false, status: response.status, error: `HTTP ${response.status}: ${response.statusText}` };
     }
   } catch (err) {
     siemStats.failedDispatched += events.length;
     siemStats.lastDispatchStatus = `Network Error: ${err.message || 'Endpoint unreachable'}`;
-    if (siemBuffer.length < 200) {
-      siemBuffer.unshift(...events);
+    if (!opts.skipRequeue) {
+      const existing = await getPersistedSiemQueue();
+      await setPersistedSiemQueue([...events, ...existing]);
     }
     return { ok: false, status: 0, error: err.message || 'Endpoint unreachable' };
   }
+}
+
+function flushPersistedSiemQueue() {
+  siemQueueChain = siemQueueChain.then(() => new Promise((resolve) => {
+    resolveEffectiveSettings(async (settings) => {
+      if (!settings.siemForwarding || !validateSiemEndpoint(settings.siemEndpoint).valid) {
+        resolve();
+        return;
+      }
+      const queue = await getPersistedSiemQueue();
+      if (queue.length === 0) {
+        resolve();
+        return;
+      }
+      const batchSize = Math.max(1, parseInt(settings.siemBatchSize, 10) || 10);
+      const batch = queue.slice(0, batchSize);
+      const remainder = queue.slice(batchSize);
+      await setPersistedSiemQueue(remainder);
+      const res = await dispatchSiemBatch(batch, settings, { skipRequeue: true });
+      if (!res.ok) {
+        const current = await getPersistedSiemQueue();
+        await setPersistedSiemQueue([...batch, ...current]);
+      }
+      resolve();
+    });
+  })).catch(() => {});
+  return siemQueueChain;
 }
 
 // Fleet Posture Heartbeat & Policy Drift Monitor
@@ -1270,34 +1450,46 @@ if (chrome.alarms && chrome.alarms.onAlarm) {
   chrome.alarms.onAlarm.addListener((alarm) => {
     if (alarm && alarm.name === POSTURE_ALARM_NAME) {
       runPostureHeartbeat({ triggerSiem: true });
+    } else if (alarm && alarm.name === SIEM_RETRY_ALARM_NAME) {
+      flushPersistedSiemQueue();
     }
   });
 }
 
 syncPostureAlarm();
+flushPersistedSiemQueue();
 
 function queueSiemEvent(entry, settings) {
-  if (!settings.siemForwarding || !settings.siemEndpoint) return;
+  if (!settings.siemForwarding || !validateSiemEndpoint(settings.siemEndpoint).valid) return;
 
-  siemBuffer.push(entry);
-  const batchSize = Math.max(1, parseInt(settings.siemBatchSize, 10) || 10);
+  siemQueueChain = siemQueueChain.then(async () => {
+    const queue = await getPersistedSiemQueue();
+    queue.push(entry);
+    const batchSize = Math.max(1, parseInt(settings.siemBatchSize, 10) || 10);
 
-  if (siemBuffer.length >= batchSize) {
-    const toSend = siemBuffer.splice(0, batchSize);
-    if (siemFlushTimeout) {
-      clearTimeout(siemFlushTimeout);
-      siemFlushTimeout = null;
-    }
-    dispatchSiemBatch(toSend, settings);
-  } else if (!siemFlushTimeout) {
-    siemFlushTimeout = setTimeout(() => {
-      siemFlushTimeout = null;
-      if (siemBuffer.length > 0) {
-        const toSend = siemBuffer.splice(0, siemBuffer.length);
-        dispatchSiemBatch(toSend, settings);
+    if (queue.length >= batchSize) {
+      const toSend = queue.slice(0, batchSize);
+      const remainder = queue.slice(batchSize);
+      if (siemFlushTimeout) {
+        clearTimeout(siemFlushTimeout);
+        siemFlushTimeout = null;
       }
-    }, 5000);
-  }
+      await setPersistedSiemQueue(remainder);
+      const res = await dispatchSiemBatch(toSend, settings, { skipRequeue: true });
+      if (!res.ok) {
+        const latest = await getPersistedSiemQueue();
+        await setPersistedSiemQueue([...toSend, ...latest]);
+      }
+    } else {
+      await setPersistedSiemQueue(queue);
+      if (!siemFlushTimeout) {
+        siemFlushTimeout = setTimeout(() => {
+          siemFlushTimeout = null;
+          flushPersistedSiemQueue();
+        }, 5000);
+      }
+    }
+  }).catch(() => {});
 }
 
 let auditWriteQueue = Promise.resolve();
@@ -1511,6 +1703,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message.action === 'resetCryptoKeystore') {
+    attestationKeyPromise = null;
+    idbClearKeypair().then(() => {
+      if (chrome.storage.local.remove) {
+        chrome.storage.local.remove(['attestationPublicMeta', 'attestationKeypair'], () => {
+          sendResponse({ reset: true });
+        });
+      } else {
+        sendResponse({ reset: true });
+      }
+    });
+    return true;
+  }
+
   if (message.action === 'updateCount') {
     const tabId = sender.tab ? sender.tab.id : null;
     const count = message.count || 0;
@@ -1649,8 +1855,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const authHeader = (typeof message.authHeader === 'string') ? message.authHeader : settings.siemAuthHeader;
       const format = message.format || settings.siemFormat || 'ecs_json';
 
-      if (!endpoint || !endpoint.trim()) {
-        sendResponse({ success: false, error: 'SIEM Ingestion Endpoint URL is empty.' });
+      const endpointCheck = validateSiemEndpoint(endpoint);
+      if (!endpointCheck.valid) {
+        sendResponse({ success: false, error: endpointCheck.error });
         return;
       }
 
@@ -1717,14 +1924,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // SIEM Live Diagnostics & Buffer Status
   if (message.action === 'getSiemDiagnostics') {
-    resolveEffectiveSettings((settings, lockedKeys, isManaged) => {
+    resolveEffectiveSettings(async (settings, lockedKeys, isManaged) => {
+      const queue = await getPersistedSiemQueue();
       sendResponse({
         forwardingEnabled: !!settings.siemForwarding,
         endpoint: settings.siemEndpoint || '',
         format: settings.siemFormat || 'ecs_json',
         batchSize: settings.siemBatchSize || 10,
         hasAuthHeader: !!(settings.siemAuthHeader && settings.siemAuthHeader.trim()),
-        bufferedEvents: siemBuffer.length,
+        bufferedEvents: queue.length,
         stats: siemStats,
         isManaged: isManaged,
         lockedKeys: lockedKeys || []
