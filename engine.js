@@ -1494,33 +1494,27 @@
    * 13. Session Replay & DOM Spy Neutralizer (Data Loss Prevention / DLP)
    */
   let dlpStubInjected = false;
+  function syncMainWorldConfig() {
+    try {
+      window.dispatchEvent(new CustomEvent('__bc_config_sync', {
+        detail: JSON.stringify({
+          active: isCleanActive,
+          blockSessionSpies: !!config.blockSessionSpies,
+          antiTamperDlp: !!config.antiTamperDlp,
+          blockWebRtcLeak: !!config.blockWebRtcLeak,
+          uploadPasteDlp: !!config.uploadPasteDlp,
+          dlpEnforcementMode: config.dlpEnforcementMode || 'block',
+          dlpCustomPatterns: Array.isArray(config.dlpCustomPatterns) ? config.dlpCustomPatterns : [],
+          whitelistedDomains: Array.isArray(config.whitelistedDomains) ? config.whitelistedDomains : []
+        })
+      }));
+    } catch (e) {}
+  }
+
   function injectDLPPageStubs() {
     if (dlpStubInjected || !config.blockSessionSpies) return;
     dlpStubInjected = true;
-    try {
-      const script = document.createElement('script');
-      script.textContent = `
-        (() => {
-          const noop = () => {};
-          const noopProxy = new Proxy(noop, {
-            get: () => noopProxy,
-            apply: () => undefined
-          });
-          const freezeGlobal = (name) => {
-            try {
-              Object.defineProperty(window, name, {
-                value: noopProxy,
-                writable: false,
-                configurable: false
-              });
-            } catch (e) {}
-          };
-          ['hj', '_hjSettings', 'FS', 'LogRocket', 'clarity', 'smartlook', '__insp', '_mfq', 'CE2'].forEach(freezeGlobal);
-        })();
-      `;
-      (document.head || document.documentElement).appendChild(script);
-      script.remove();
-    } catch (e) {}
+    syncMainWorldConfig();
   }
 
   function sweepSessionSpies() {
@@ -1555,48 +1549,11 @@
   }
 
   /**
-   * Main World Anti-Tamper & Prototype Hardening
+   * Main World Anti-Tamper & Prototype Hardening (delegated to MV3 world: "MAIN" script)
    */
   function injectAntiTamperShield() {
     if (!config.antiTamperDlp) return;
-    if (document.getElementById('bc-anti-tamper-guard')) return;
-    try {
-      const script = document.createElement('script');
-      script.id = 'bc-anti-tamper-guard';
-      script.textContent = `
-        (function() {
-          if (window.__bc_tamper_shield_active) return;
-          window.__bc_tamper_shield_active = true;
-
-          // Guard Object.prototype against prototype pollution
-          try {
-            Object.defineProperty(Object.prototype, '__bc_hardened', {
-              value: true,
-              writable: false,
-              configurable: false
-            });
-          } catch (e) {}
-
-          // Protect Document query methods against hostile poisoning
-          try {
-            const origQS = Document.prototype.querySelector;
-            const origQSA = Document.prototype.querySelectorAll;
-            Object.defineProperty(Document.prototype, '__bc_orig_qs', {
-              value: origQS,
-              writable: false,
-              configurable: false
-            });
-            Object.defineProperty(Document.prototype, '__bc_orig_qsa', {
-              value: origQSA,
-              writable: false,
-              configurable: false
-            });
-          } catch (e) {}
-        })();
-      `;
-      (document.head || document.documentElement).appendChild(script);
-      script.remove();
-    } catch (e) {}
+    syncMainWorldConfig();
   }
 
   /**
@@ -1677,337 +1634,7 @@
     if (isWhitelisted) return;
 
     webrtcShieldInjected = true;
-    try {
-      const script = document.createElement('script');
-      script.id = 'bc-webrtc-shield';
-      script.textContent = `
-        (function() {
-          if (window.__bc_webrtc_shield_active) return;
-          window.__bc_webrtc_shield_active = true;
-
-          const OrigPeerConnection = window.RTCPeerConnection || window.webkitRTCPeerConnection || window.mozRTCPeerConnection;
-          if (!OrigPeerConnection) return;
-
-          const PRIVATE_IP_REGEX = /^(10\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}|192\\.168\\.\\d{1,3}\\.\\d{1,3}|172\\.(1[6-9]|2\\d|3[01])\\.\\d{1,3}\\.\\d{1,3}|169\\.254\\.\\d{1,3}\\.\\d{1,3}|127\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}|100\\.(6[4-9]|[7-9]\\d|1[01]\\d|12[0-7])\\.\\d{1,3}\\.\\d{1,3}|0\\.0\\.0\\.0|fe80:[0-9a-fA-F:]*|fc00:[0-9a-fA-F:]*|fd00:[0-9a-fA-F:]*|::1|::ffff:(?:10\\.|192\\.168\\.|172\\.(1[6-9]|2\\d|3[01])\\.|127\\.))/i;
-
-          function isPrivateOrSuspicious(candidateStr) {
-            if (!candidateStr || typeof candidateStr !== 'string') return false;
-            if (PRIVATE_IP_REGEX.test(candidateStr)) return true;
-            const parts = candidateStr.split(' ');
-            for (let i = 0; i < parts.length; i++) {
-              if (PRIVATE_IP_REGEX.test(parts[i])) return true;
-            }
-            if (candidateStr.includes(' typ host') && !candidateStr.includes('.local')) {
-              for (let i = 0; i < parts.length; i++) {
-                if (PRIVATE_IP_REGEX.test(parts[i])) return true;
-              }
-            }
-            return false;
-          }
-
-          function sanitizeSdp(sdp) {
-            if (!sdp || typeof sdp !== 'string') return { sdp: sdp, modified: false };
-            const lines = sdp.split(/\\r\\n|\\n/);
-            const sanitizedLines = [];
-            let modified = false;
-
-            for (let i = 0; i < lines.length; i++) {
-              const line = lines[i];
-              if (line.startsWith('a=candidate:')) {
-                if (isPrivateOrSuspicious(line)) {
-                  modified = true;
-                  continue;
-                }
-              } else if (line.startsWith('c=IN IP4 ')) {
-                const ip = line.slice(9).trim();
-                if (PRIVATE_IP_REGEX.test(ip)) {
-                  sanitizedLines.push('c=IN IP4 0.0.0.0');
-                  modified = true;
-                  continue;
-                }
-              }
-              sanitizedLines.push(line);
-            }
-
-            return {
-              sdp: sanitizedLines.join('\\r\\n'),
-              modified: modified
-            };
-          }
-
-          function dispatchIntervention(detail) {
-            try {
-              window.dispatchEvent(new CustomEvent('__bc_webrtc_intervention', { detail: detail }));
-            } catch (e) {}
-          }
-
-          function ProxiedPeerConnection(configuration, constraints) {
-            let safeConfig = configuration;
-            if (safeConfig && Array.isArray(safeConfig.iceServers)) {
-              safeConfig = Object.assign({}, configuration, {
-                iceServers: []
-              });
-              dispatchIntervention('Suppressed untrusted STUN servers');
-            }
-
-            const pc = new OrigPeerConnection(safeConfig, constraints);
-
-            // Intercept createOffer to sanitize local candidate SDP
-            const origCreateOffer = pc.createOffer;
-            pc.createOffer = function() {
-              return origCreateOffer.apply(this, arguments).then(function(desc) {
-                if (desc && desc.sdp) {
-                  const res = sanitizeSdp(desc.sdp);
-                  if (res.modified) {
-                    dispatchIntervention('Scrubbed internal LAN IP candidates from WebRTC offer SDP');
-                    try {
-                      return new RTCSessionDescription({ type: desc.type, sdp: res.sdp });
-                    } catch(e) {
-                      desc.sdp = res.sdp;
-                    }
-                  }
-                }
-                return desc;
-              });
-            };
-
-            // Intercept createAnswer to sanitize answer SDP
-            const origCreateAnswer = pc.createAnswer;
-            pc.createAnswer = function() {
-              return origCreateAnswer.apply(this, arguments).then(function(desc) {
-                if (desc && desc.sdp) {
-                  const res = sanitizeSdp(desc.sdp);
-                  if (res.modified) {
-                    dispatchIntervention('Scrubbed internal LAN IP candidates from WebRTC answer SDP');
-                    try {
-                      return new RTCSessionDescription({ type: desc.type, sdp: res.sdp });
-                    } catch(e) {
-                      desc.sdp = res.sdp;
-                    }
-                  }
-                }
-                return desc;
-              });
-            };
-
-            // Intercept setLocalDescription
-            const origSetLocalDescription = pc.setLocalDescription;
-            pc.setLocalDescription = function(desc) {
-              if (desc && desc.sdp) {
-                const res = sanitizeSdp(desc.sdp);
-                if (res.modified) {
-                  dispatchIntervention('Sanitized internal LAN IP before setLocalDescription');
-                  try {
-                    arguments[0] = new RTCSessionDescription({ type: desc.type, sdp: res.sdp });
-                  } catch(e) {
-                    desc.sdp = res.sdp;
-                  }
-                }
-              }
-              return origSetLocalDescription.apply(this, arguments);
-            };
-
-            // Intercept setRemoteDescription
-            const origSetRemoteDescription = pc.setRemoteDescription;
-            pc.setRemoteDescription = function(desc) {
-              if (desc && desc.sdp) {
-                const res = sanitizeSdp(desc.sdp);
-                if (res.modified) {
-                  dispatchIntervention('Sanitized internal LAN IP before setRemoteDescription');
-                  try {
-                    arguments[0] = new RTCSessionDescription({ type: desc.type, sdp: res.sdp });
-                  } catch(e) {
-                    desc.sdp = res.sdp;
-                  }
-                }
-              }
-              return origSetRemoteDescription.apply(this, arguments);
-            };
-
-            // Intercept addIceCandidate to drop private LAN candidate injections
-            const origAddIceCandidate = pc.addIceCandidate;
-            pc.addIceCandidate = function(candidate, successCallback, failureCallback) {
-              if (candidate) {
-                const candStr = typeof candidate === 'string' ? candidate : (candidate.candidate || '');
-                if (isPrivateOrSuspicious(candStr)) {
-                  dispatchIntervention('Dropped private LAN candidate in addIceCandidate');
-                  if (typeof successCallback === 'function') successCallback();
-                  return Promise.resolve();
-                }
-              }
-              return origAddIceCandidate.apply(this, arguments);
-            };
-
-            // Virtualize local and remote description getters across all SDP properties
-            function virtualizeSdpGetter(target, prop) {
-              const origDescriptor = Object.getOwnPropertyDescriptor(OrigPeerConnection.prototype, prop);
-              if (origDescriptor && origDescriptor.get) {
-                Object.defineProperty(target, prop, {
-                  get: function() {
-                    const desc = origDescriptor.get.call(this);
-                    if (desc && desc.sdp) {
-                      const res = sanitizeSdp(desc.sdp);
-                      if (res.modified) {
-                        try {
-                          return new RTCSessionDescription({ type: desc.type, sdp: res.sdp });
-                        } catch(e) {
-                          desc.sdp = res.sdp;
-                        }
-                      }
-                    }
-                    return desc;
-                  },
-                  configurable: true,
-                  enumerable: true
-                });
-              }
-            }
-
-            [
-              'localDescription', 'currentLocalDescription', 'pendingLocalDescription',
-              'remoteDescription', 'currentRemoteDescription', 'pendingRemoteDescription'
-            ].forEach(function(p) {
-              virtualizeSdpGetter(pc, p);
-            });
-
-            // Virtualize onicecandidate property
-            let userCandidateHandler = null;
-            Object.defineProperty(pc, 'onicecandidate', {
-              get: function() {
-                return userCandidateHandler;
-              },
-              set: function(fn) {
-                if (typeof fn !== 'function') {
-                  userCandidateHandler = null;
-                  return;
-                }
-                userCandidateHandler = function(event) {
-                  if (event && event.candidate && event.candidate.candidate) {
-                    if (isPrivateOrSuspicious(event.candidate.candidate)) {
-                      dispatchIntervention('Neutralized private LAN ICE candidate: ' + event.candidate.candidate.slice(0, 35));
-                      return fn.call(this, new RTCPeerConnectionIceEvent('icecandidate', { candidate: null }));
-                    }
-                  }
-                  return fn.apply(this, arguments);
-                };
-              },
-              configurable: true,
-              enumerable: true
-            });
-
-            // Virtualize addEventListener for icecandidate
-            const origAddEventListener = pc.addEventListener;
-            pc.addEventListener = function(type, listener, options) {
-              if (type === 'icecandidate' && typeof listener === 'function') {
-                const wrappedListener = function(event) {
-                  if (event && event.candidate && event.candidate.candidate) {
-                    if (isPrivateOrSuspicious(event.candidate.candidate)) {
-                      dispatchIntervention('Neutralized private LAN ICE candidate in event listener');
-                      return;
-                    }
-                  }
-                  return listener.apply(this, arguments);
-                };
-                return origAddEventListener.call(this, type, wrappedListener, options);
-              }
-              return origAddEventListener.apply(this, arguments);
-            };
-
-            // Virtualize getStats to scrub local-candidate and candidate-pair IPs
-            const origGetStats = pc.getStats;
-            pc.getStats = function() {
-              return origGetStats.apply(this, arguments).then(function(statsReport) {
-                try {
-                  if (statsReport && typeof statsReport.forEach === 'function') {
-                    const sanitized = new Map();
-                    statsReport.forEach(function(report, id) {
-                      if (report && (report.type === 'local-candidate' || report.type === 'remote-candidate' || report.type === 'candidate-pair')) {
-                        const cloned = Object.assign({}, report);
-                        if (cloned.ip && PRIVATE_IP_REGEX.test(cloned.ip)) {
-                          cloned.ip = '0.0.0.0';
-                          dispatchIntervention('Scrubbed internal LAN IP from getStats report');
-                        }
-                        if (cloned.address && PRIVATE_IP_REGEX.test(cloned.address)) {
-                          cloned.address = '0.0.0.0';
-                          dispatchIntervention('Scrubbed internal LAN address from getStats report');
-                        }
-                        sanitized.set(id, cloned);
-                      } else {
-                        sanitized.set(id, report);
-                      }
-                    });
-                    return sanitized;
-                  }
-                } catch(e) {}
-                return statsReport;
-              });
-            };
-
-            return pc;
-          }
-
-          ProxiedPeerConnection.prototype = OrigPeerConnection.prototype;
-          if (OrigPeerConnection.generateCertificate) {
-            ProxiedPeerConnection.generateCertificate = OrigPeerConnection.generateCertificate.bind(OrigPeerConnection);
-          }
-
-          try {
-            window.RTCPeerConnection = ProxiedPeerConnection;
-            if (window.webkitRTCPeerConnection) {
-              window.webkitRTCPeerConnection = ProxiedPeerConnection;
-            }
-            if (window.mozRTCPeerConnection) {
-              window.mozRTCPeerConnection = ProxiedPeerConnection;
-            }
-          } catch(e) {}
-
-          // Secure RTCIceCandidate constructor against manual candidate fabrication
-          try {
-            const OrigIceCandidate = window.RTCIceCandidate;
-            if (OrigIceCandidate) {
-              function ProxiedIceCandidate(initDict) {
-                if (initDict && initDict.candidate) {
-                  if (isPrivateOrSuspicious(initDict.candidate)) {
-                    dispatchIntervention('Sanitized candidate in RTCIceCandidate constructor');
-                    initDict = Object.assign({}, initDict, {
-                      candidate: ''
-                    });
-                  }
-                }
-                return new OrigIceCandidate(initDict);
-              }
-              ProxiedIceCandidate.prototype = OrigIceCandidate.prototype;
-              window.RTCIceCandidate = ProxiedIceCandidate;
-            }
-          } catch(e) {}
-
-          // Secure iframe isolation against RTCPeerConnection leakage
-          try {
-            const origIframeContentWindow = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow');
-            if (origIframeContentWindow && origIframeContentWindow.get) {
-              Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', {
-                get: function() {
-                  const win = origIframeContentWindow.get.call(this);
-                  if (win && !win.__bc_webrtc_shield_active) {
-                    try {
-                      win.RTCPeerConnection = ProxiedPeerConnection;
-                      if (win.webkitRTCPeerConnection) win.webkitRTCPeerConnection = ProxiedPeerConnection;
-                      if (win.mozRTCPeerConnection) win.mozRTCPeerConnection = ProxiedPeerConnection;
-                      win.__bc_webrtc_shield_active = true;
-                    } catch(e) {}
-                  }
-                  return win;
-                },
-                configurable: true,
-                enumerable: true
-              });
-            }
-          } catch(e) {}
-        })();
-      `;
-      (document.head || document.documentElement).appendChild(script);
-      script.remove();
-    } catch (e) {}
+    syncMainWorldConfig();
   }
 
   // Intercept WebRTC IP leak neutralization events dispatched by page shield
@@ -2015,6 +1642,15 @@
     blockedCount++;
     syncStats();
     logIntervention('webrtc-shield', 'leak_blocked', e.detail || 'Neutralized private LAN/STUN ICE candidate');
+  });
+
+  // Intercept Shadow-AI network exfiltration (fetch/XHR/sendBeacon) events from MAIN world
+  window.addEventListener('__bc_dlp_intervention', (e) => {
+    try {
+      const data = typeof e.detail === 'string' ? JSON.parse(e.detail) : e.detail;
+      if (!data || !data.matchLabel) return;
+      handleDlpDetection(data.vector || 'network_fetch', data.matchLabel, data.extraInfo || currentHostname);
+    } catch (err) {}
   });
 
   /**
@@ -2236,10 +1872,12 @@
     if (config.whitelistedDomains && config.whitelistedDomains.includes(currentHostname)) {
       isCleanActive = false;
       try { sessionStorage.setItem('__bc_whitelisted', 'true'); } catch(e) {}
+      syncMainWorldConfig();
       return;
     }
     try { sessionStorage.removeItem('__bc_whitelisted'); } catch(e) {}
 
+    syncMainWorldConfig();
     injectDLPPageStubs();
     injectAntiTamperShield();
     injectWebRtcShield();
@@ -2270,8 +1908,10 @@
       }
       if (config.whitelistedDomains && config.whitelistedDomains.includes(currentHostname)) {
         isCleanActive = false;
+        syncMainWorldConfig();
       } else {
         isCleanActive = true;
+        syncMainWorldConfig();
         executeSweep();
       }
       sendResponse({ received: true });
@@ -2308,6 +1948,7 @@
       config = Object.assign(config, msg.settings);
       const whitelisted = config.whitelistedDomains && config.whitelistedDomains.includes(currentHostname);
       isCleanActive = !whitelisted;
+      syncMainWorldConfig();
       if (isCleanActive) {
         executeSweep();
       }
