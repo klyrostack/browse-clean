@@ -488,10 +488,70 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  function isValidSiemEndpoint(rawUrl) {
+    const trimmed = String(rawUrl || '').trim();
+    if (!trimmed) {
+      return { valid: true, url: '' };
+    }
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'https:') {
+        return { valid: true, url: trimmed };
+      }
+      if (
+        parsed.protocol === 'http:' &&
+        (parsed.hostname === 'localhost' ||
+          parsed.hostname === '127.0.0.1' ||
+          parsed.hostname === '[::1]' ||
+          parsed.hostname === '::1')
+      ) {
+        return { valid: true, url: trimmed };
+      }
+      return {
+        valid: false,
+        reason: 'SIEM endpoint must use https:// (http:// is allowed only for localhost / 127.0.0.1).'
+      };
+    } catch (e) {
+      return {
+        valid: false,
+        reason: 'Invalid SIEM collector URL. Provide a full https:// URL.'
+      };
+    }
+  }
+
+  function showSiemValidationError(message) {
+    if (!siemTestResultBox) return;
+    siemTestResultBox.style.display = 'block';
+    siemTestResultBox.className = 'audit-verify-alert danger';
+    renderStructuredAlert(siemTestResultBox, [
+      { parts: [{ strong: 'Invalid SIEM Endpoint:' }, ` ${message}`] }
+    ]);
+  }
+
   if (optSiemEndpoint) {
     optSiemEndpoint.addEventListener('input', () => {
-      currentSettings.siemEndpoint = optSiemEndpoint.value.trim();
-      saveSettings();
+      const val = optSiemEndpoint.value.trim();
+      const check = isValidSiemEndpoint(val);
+      if (check.valid) {
+        currentSettings.siemEndpoint = val;
+        saveSettings();
+        if (siemTestResultBox && siemTestResultBox.className.includes('danger')) {
+          siemTestResultBox.style.display = 'none';
+        }
+      } else if (/^http:\/\/[^/]+/i.test(val)) {
+        showSiemValidationError(check.reason);
+      }
+    });
+
+    optSiemEndpoint.addEventListener('change', () => {
+      const val = optSiemEndpoint.value.trim();
+      const check = isValidSiemEndpoint(val);
+      if (!check.valid) {
+        showSiemValidationError(check.reason);
+      } else {
+        currentSettings.siemEndpoint = val;
+        saveSettings();
+      }
     });
   }
 
@@ -518,7 +578,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Whitelist Manager
   function renderWhitelist() {
-    whitelistUl.innerHTML = '';
+    whitelistUl.replaceChildren();
     const list = currentSettings.whitelistedDomains || [];
     if (!list.length) {
       const emptyLi = document.createElement('li');
@@ -627,7 +687,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function renderDomainListForConfig(cfg) {
     if (!cfg.listEl) return;
-    cfg.listEl.innerHTML = '';
+    cfg.listEl.replaceChildren();
 
     const items = Array.isArray(currentSettings[cfg.key]) ? currentSettings[cfg.key] : [];
     const managedItems = Array.isArray(managedSettings[cfg.key])
@@ -764,7 +824,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function renderDlpRegexList() {
     if (!dlpRegexUl) return;
-    dlpRegexUl.innerHTML = '';
+    dlpRegexUl.replaceChildren();
     const items = Array.isArray(currentSettings.dlpCustomPatterns) ? currentSettings.dlpCustomPatterns : [];
     const managedItems = Array.isArray(managedSettings.dlpCustomPatterns)
       ? managedSettings.dlpCustomPatterns.filter(p => typeof p === 'string').map(p => p.trim())
@@ -853,7 +913,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Custom Rules Manager
   function renderCustomRules() {
-    rulesUl.innerHTML = '';
+    rulesUl.replaceChildren();
     const rules = currentSettings.customSelectors || [];
     if (!rules.length) {
       const emptyLi = document.createElement('li');
@@ -964,18 +1024,58 @@ document.addEventListener('DOMContentLoaded', () => {
     const authorized = await verifyAdminStepUp();
     if (!authorized) return;
     if (confirm('Reset BrowseClean to default configuration?')) {
+      await new Promise((resolve) => {
+        chrome.runtime.sendMessage({ action: 'resetCryptoKeystore' }, () => resolve());
+      });
       chrome.storage.local.clear(() => {
         location.reload();
       });
     }
   });
 
-  function escapeHtml(str) {
-    return String(str || '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
+  function appendInlineParts(container, parts) {
+    parts.forEach((part) => {
+      if (part === null || part === undefined) return;
+      if (typeof part === 'string' || typeof part === 'number') {
+        container.appendChild(document.createTextNode(String(part)));
+      } else if (part.strong !== undefined) {
+        const el = document.createElement('strong');
+        el.textContent = String(part.strong);
+        container.appendChild(el);
+      } else if (part.code !== undefined) {
+        const el = document.createElement('code');
+        el.textContent = String(part.code);
+        container.appendChild(el);
+      }
+    });
+  }
+
+  function renderStructuredAlert(box, rows, monoItems) {
+    if (!box) return;
+    box.replaceChildren();
+    rows.forEach((row, idx) => {
+      if (idx > 0) box.appendChild(document.createElement('br'));
+      if (row.small || row.mono || row.block) {
+        const el = document.createElement(row.block ? 'div' : 'span');
+        el.style.fontSize = '11px';
+        el.style.opacity = row.mono ? '0.88' : '0.9';
+        if (row.mono) el.style.fontFamily = 'monospace';
+        if (row.block) el.style.marginTop = '6px';
+        appendInlineParts(el, row.parts);
+        box.appendChild(el);
+      } else {
+        appendInlineParts(box, row.parts);
+      }
+    });
+    if (Array.isArray(monoItems) && monoItems.length > 0) {
+      const list = document.createElement('div');
+      list.style.cssText = 'margin-top: 8px; font-family: monospace; font-size: 11px; max-height: 140px; overflow-y: auto; background: rgba(0,0,0,0.3); padding: 6px; border-radius: 4px;';
+      monoItems.forEach((line, idx) => {
+        if (idx > 0) list.appendChild(document.createElement('br'));
+        list.appendChild(document.createTextNode(String(line)));
+      });
+      box.appendChild(list);
+    }
   }
 
   // Cryptographic Audit & Compliance Management
@@ -1021,20 +1121,22 @@ document.addEventListener('DOMContentLoaded', () => {
         auditVerificationAlert.style.display = 'block';
         if (v && v.valid) {
           auditVerificationAlert.className = 'audit-verify-alert success';
-          auditVerificationAlert.innerHTML = `
-            <strong>Hash-Chain Verification Passed:</strong> All ${v.chainLength || 0} sequential blocks mathematically verified from Genesis. Zero record modifications, tampering, or deletions detected.<br>
-            <span style="font-family: monospace; font-size: 11px; opacity: 0.9;">Chain Root Hash: ${escapeHtml(v.rootHash)}</span>
-          `;
+          renderStructuredAlert(auditVerificationAlert, [
+            { parts: [{ strong: 'Hash-Chain Verification Passed:' }, ` All ${v.chainLength || 0} sequential blocks mathematically verified from Genesis. Zero record modifications, tampering, or deletions detected.`] },
+            { mono: true, parts: [`Chain Root Hash: ${v.rootHash || 'N/A'}`] }
+          ]);
           if (auditChainStatusVal) {
             auditChainStatusVal.textContent = (v.chainLength === 0) ? 'Genesis Verified (0 Events)' : 'Verified / Immutable';
             auditChainStatusVal.style.color = (v.chainLength === 0) ? '#60A5FA' : '#34D399';
           }
         } else {
           auditVerificationAlert.className = 'audit-verify-alert danger';
-          auditVerificationAlert.innerHTML = `
-            <strong>Cryptographic Anomaly Detected:</strong> Hash-chain mismatch at index #${v && v.tamperedIndex !== undefined ? v.tamperedIndex : '?'}. Reason: ${escapeHtml((v && v.reason) || 'Cryptographic digest does not match previous block.')}<br>
-            <span style="font-family: monospace; font-size: 11px; opacity: 0.9;">Root/Block Hash: ${escapeHtml((v && v.rootHash) || 'N/A')}</span>
-          `;
+          const tamperedIdx = v && v.tamperedIndex !== undefined ? v.tamperedIndex : '?';
+          const reason = (v && v.reason) || 'Cryptographic digest does not match previous block.';
+          renderStructuredAlert(auditVerificationAlert, [
+            { parts: [{ strong: 'Cryptographic Anomaly Detected:' }, ` Hash-chain mismatch at index #${tamperedIdx}. Reason: ${reason}`] },
+            { mono: true, parts: [`Root/Block Hash: ${(v && v.rootHash) || 'N/A'}`] }
+          ]);
           if (auditChainStatusVal) {
             auditChainStatusVal.textContent = 'Integrity Compromised';
             auditChainStatusVal.style.color = '#F87171';
@@ -1384,20 +1486,23 @@ document.addEventListener('DOMContentLoaded', () => {
 
         if (uniqueLeaks.length === 0 && sdpClean) {
           webrtcAuditResultBox.className = 'audit-verify-alert success';
-          webrtcAuditResultBox.innerHTML = `
-            <strong>Zero-Trust WebRTC Audit Passed:</strong> Zero private LAN or internal IP addresses leaked.<br>
-            <span style="font-size: 11px; opacity: 0.9;">
-              Chromium Socket Policy: <strong>${escapeHtml(socketPolicy)}</strong> |
-              SDP Sanitization: <strong>Verified Clean</strong> |
-              Private IP Leaks: <strong>0 (Protected)</strong>
-            </span>
-          `;
+          renderStructuredAlert(webrtcAuditResultBox, [
+            { parts: [{ strong: 'Zero-Trust WebRTC Audit Passed:' }, ' Zero private LAN or internal IP addresses leaked.'] },
+            {
+              small: true,
+              parts: [
+                'Chromium Socket Policy: ', { strong: socketPolicy },
+                ' | SDP Sanitization: ', { strong: 'Verified Clean' },
+                ' | Private IP Leaks: ', { strong: '0 (Protected)' }
+              ]
+            }
+          ]);
         } else {
           webrtcAuditResultBox.className = 'audit-verify-alert danger';
-          webrtcAuditResultBox.innerHTML = `
-            <strong>WebRTC Anomaly Detected:</strong> Internal IP leakage detected: ${escapeHtml(uniqueLeaks.join(', '))}<br>
-            <span style="font-size: 11px; opacity: 0.9;">Ensure WebRTC Private LAN IP Leak Shield is enabled.</span>
-          `;
+          renderStructuredAlert(webrtcAuditResultBox, [
+            { parts: [{ strong: 'WebRTC Anomaly Detected:' }, ` Internal IP leakage detected: ${uniqueLeaks.join(', ')}`] },
+            { small: true, parts: ['Ensure WebRTC Private LAN IP Leak Shield is enabled.'] }
+          ]);
         }
       });
     });
@@ -1433,6 +1538,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
   if (testSiemBtn) {
     testSiemBtn.addEventListener('click', () => {
+      const endpoint = optSiemEndpoint ? optSiemEndpoint.value.trim() : '';
+      const check = isValidSiemEndpoint(endpoint);
+      if (!endpoint || !check.valid) {
+        showSiemValidationError(endpoint ? check.reason : 'Enter a SIEM HTTPS endpoint URL before running a probe.');
+        return;
+      }
+
       testSiemBtn.disabled = true;
       testSiemBtn.textContent = 'Probing SIEM...';
       if (siemTestResultBox) {
@@ -1443,7 +1555,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
       chrome.runtime.sendMessage({
         action: 'testSiemConnection',
-        endpoint: optSiemEndpoint ? optSiemEndpoint.value.trim() : '',
+        endpoint: endpoint,
         authHeader: optSiemAuth ? optSiemAuth.value.trim() : '',
         format: optSiemFormat ? optSiemFormat.value : 'ecs_json'
       }, (res) => {
@@ -1453,22 +1565,23 @@ document.addEventListener('DOMContentLoaded', () => {
 
         if (res && res.success) {
           siemTestResultBox.className = 'audit-verify-alert success';
-          siemTestResultBox.innerHTML = `
-            <strong>SIEM Connection Verified:</strong> Successfully delivered cryptographic heartbeat.<br>
-            <span style="font-size: 11px; opacity: 0.9;">
-              Status: <strong>HTTP ${escapeHtml(res.status)}</strong> |
-              Latency: <strong>${escapeHtml(res.latencyMs)} ms</strong> |
-              Payload Verified: <strong>Accepted by Ingestion Engine</strong>
-            </span>
-          `;
+          renderStructuredAlert(siemTestResultBox, [
+            { parts: [{ strong: 'SIEM Connection Verified:' }, ' Successfully delivered cryptographic heartbeat.'] },
+            {
+              small: true,
+              parts: [
+                'Status: ', { strong: `HTTP ${res.status}` },
+                ' | Latency: ', { strong: `${res.latencyMs} ms` },
+                ' | Payload Verified: ', { strong: 'Accepted by Ingestion Engine' }
+              ]
+            }
+          ]);
         } else {
           siemTestResultBox.className = 'audit-verify-alert danger';
-          siemTestResultBox.innerHTML = `
-            <strong>SIEM Delivery Failure:</strong> ${escapeHtml(res ? (res.error || 'Connection rejected') : 'Endpoint unreachable')}<br>
-            <span style="font-size: 11px; opacity: 0.9;">
-              Ensure the collector endpoint is online, SSL certificates are valid, and authorization tokens match your SIEM profile.
-            </span>
-          `;
+          renderStructuredAlert(siemTestResultBox, [
+            { parts: [{ strong: 'SIEM Delivery Failure:' }, ` ${res ? (res.error || 'Connection rejected') : 'Endpoint unreachable'}`] },
+            { small: true, parts: ['Ensure the collector endpoint uses https://, SSL certificates are valid, and authorization tokens match your SIEM profile.'] }
+          ]);
         }
         loadSiemDiagnostics();
       });
@@ -1537,7 +1650,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
         if (!res || res.error || !res.report) {
           postureResultBox.className = 'audit-verify-alert danger';
-          postureResultBox.innerHTML = `<strong>Posture Check Error:</strong> ${escapeHtml((res && res.error) || 'Failed to evaluate posture')}`;
+          renderStructuredAlert(postureResultBox, [
+            { parts: [{ strong: 'Posture Check Error:' }, ` ${(res && res.error) || 'Failed to evaluate posture'}`] }
+          ]);
           return;
         }
 
@@ -1550,20 +1665,31 @@ document.addEventListener('DOMContentLoaded', () => {
         const isClean = r.status === 'healthy';
         const isHealed = r.status === 'healed';
         postureResultBox.className = `audit-verify-alert ${isClean ? 'success' : (isHealed ? 'info' : 'danger')}`;
-        const driftLines = (r.driftsDetected || []).length > 0
-          ? `<div style="margin-top:6px;font-size:11px;">Drifts: ${r.driftsDetected.map(d => escapeHtml(`${d.type}: ${d.details}`)).join(' | ')} (Healed: ${escapeHtml((r.driftsHealed || []).join(', ') || 'none')})</div>`
-          : '';
-        postureResultBox.innerHTML = `
-          <strong>Endpoint Posture ${isClean ? 'Verified Healthy' : (isHealed ? 'Drift Auto-Healed' : 'Drift Detected')}:</strong>
-          Policy Hash <code>${escapeHtml((r.policyHash || '').slice(0, 16))}...</code><br>
-          <span style="font-size: 11px; opacity: 0.9;">
-            DNR Rules: <strong>${r.dnrRuleCount}/${r.expectedDnrRuleCount}</strong> |
-            WebRTC Socket: <strong>${escapeHtml(r.webRtcSocketPolicy)}</strong> |
-            PAM Lock: <strong>${r.pamLockStatus && r.pamLockStatus.enabled ? 'Enabled' : 'Disabled'}</strong> |
-            Audit Chain: <strong>${r.auditChainIntegrity && r.auditChainIntegrity.valid ? 'Valid' : 'Compromised'} (${r.auditChainIntegrity ? r.auditChainIntegrity.chainLength : 0} blocks)</strong>
-          </span>
-          ${driftLines}
-        `;
+        const rows = [
+          {
+            parts: [
+              { strong: `Endpoint Posture ${isClean ? 'Verified Healthy' : (isHealed ? 'Drift Auto-Healed' : 'Drift Detected')}:` },
+              ' Policy Hash ',
+              { code: `${(r.policyHash || '').slice(0, 16)}...` }
+            ]
+          },
+          {
+            small: true,
+            parts: [
+              'DNR Rules: ', { strong: `${r.dnrRuleCount}/${r.expectedDnrRuleCount}` },
+              ' | WebRTC Socket: ', { strong: r.webRtcSocketPolicy },
+              ' | PAM Lock: ', { strong: r.pamLockStatus && r.pamLockStatus.enabled ? 'Enabled' : 'Disabled' },
+              ' | Audit Chain: ', { strong: `${r.auditChainIntegrity && r.auditChainIntegrity.valid ? 'Valid' : 'Compromised'} (${r.auditChainIntegrity ? r.auditChainIntegrity.chainLength : 0} blocks)` }
+            ]
+          }
+        ];
+        if ((r.driftsDetected || []).length > 0) {
+          rows.push({
+            block: true,
+            parts: [`Drifts: ${r.driftsDetected.map(d => `${d.type}: ${d.details}`).join(' | ')} (Healed: ${(r.driftsHealed || []).join(', ') || 'none'})`]
+          });
+        }
+        renderStructuredAlert(postureResultBox, rows);
       });
     });
   }
@@ -1678,6 +1804,259 @@ document.addEventListener('DOMContentLoaded', () => {
     return computedHash === storedHash;
   }
 
+  function arrayBufferToBase64(buffer) {
+    const bytes = new Uint8Array(buffer);
+    let binary = '';
+    for (let i = 0; i < bytes.length; i++) {
+      binary += String.fromCharCode(bytes[i]);
+    }
+    return btoa(binary);
+  }
+
+  function base64ToUint8Array(b64) {
+    const binary = atob(b64);
+    const out = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      out[i] = binary.charCodeAt(i);
+    }
+    return out;
+  }
+
+  function base64UrlToUint8Array(b64u) {
+    let b64 = String(b64u || '').replace(/-/g, '+').replace(/_/g, '/');
+    while (b64.length % 4 !== 0) b64 += '=';
+    return base64ToUint8Array(b64);
+  }
+
+  function bytesEqual(a, b) {
+    if (!a || !b || a.length !== b.length) return false;
+    let diff = 0;
+    for (let i = 0; i < a.length; i++) {
+      diff |= a[i] ^ b[i];
+    }
+    return diff === 0;
+  }
+
+  function derEcdsaSigToP1363(derBytes, coordLen = 32) {
+    if (!(derBytes instanceof Uint8Array) || derBytes.length < 8 || derBytes[0] !== 0x30) {
+      throw new Error('Malformed DER ECDSA signature');
+    }
+    let offset = 1;
+    let seqLen = derBytes[offset++];
+    if (seqLen & 0x80) {
+      const lenBytes = seqLen & 0x7f;
+      if (lenBytes !== 1 || offset >= derBytes.length) {
+        throw new Error('Unsupported DER length encoding');
+      }
+      seqLen = derBytes[offset++];
+    }
+    const seqEnd = offset + seqLen;
+    if (seqEnd > derBytes.length) {
+      throw new Error('Truncated DER signature sequence');
+    }
+
+    const readInteger = () => {
+      if (offset + 2 > seqEnd || derBytes[offset] !== 0x02) {
+        throw new Error('Malformed DER INTEGER tag');
+      }
+      offset++;
+      const intLen = derBytes[offset++];
+      if (offset + intLen > seqEnd) {
+        throw new Error('Truncated DER INTEGER value');
+      }
+      let intBytes = derBytes.slice(offset, offset + intLen);
+      offset += intLen;
+      while (intBytes.length > 0 && intBytes[0] === 0x00) {
+        intBytes = intBytes.slice(1);
+      }
+      if (intBytes.length > coordLen) {
+        throw new Error('ECDSA coordinate exceeds P-256 length');
+      }
+      const padded = new Uint8Array(coordLen);
+      padded.set(intBytes, coordLen - intBytes.length);
+      return padded;
+    };
+
+    const r = readInteger();
+    const s = readInteger();
+    if (offset !== seqEnd) {
+      throw new Error('Trailing bytes in DER ECDSA signature');
+    }
+    const p1363 = new Uint8Array(coordLen * 2);
+    p1363.set(r, 0);
+    p1363.set(s, coordLen);
+    return p1363;
+  }
+
+  async function verifyWebAuthnAssertion(assertion, expectedChallenge, storedCred) {
+    if (!assertion || !assertion.response) {
+      return { valid: false, reason: 'Missing WebAuthn authenticator response' };
+    }
+    if (!storedCred || !storedCred.publicKeySpkiB64) {
+      return { valid: false, reason: 'Enrolled credential lacks a pinned public key; please re-enroll your hardware key.' };
+    }
+    if (storedCred.id && assertion.id && assertion.id !== storedCred.id) {
+      return { valid: false, reason: 'Authenticator credential ID mismatch' };
+    }
+
+    const resp = assertion.response;
+    const clientDataBytes = new Uint8Array(resp.clientDataJSON);
+    let clientData;
+    try {
+      clientData = JSON.parse(new TextDecoder().decode(clientDataBytes));
+    } catch (e) {
+      return { valid: false, reason: 'Invalid WebAuthn clientDataJSON' };
+    }
+
+    if (clientData.type !== 'webauthn.get') {
+      return { valid: false, reason: 'Unexpected WebAuthn ceremony type' };
+    }
+    if (clientData.origin !== location.origin) {
+      return { valid: false, reason: 'WebAuthn clientData origin mismatch' };
+    }
+    if (!bytesEqual(base64UrlToUint8Array(clientData.challenge), expectedChallenge)) {
+      return { valid: false, reason: 'WebAuthn challenge mismatch' };
+    }
+
+    const authData = new Uint8Array(resp.authenticatorData);
+    if (authData.length < 37) {
+      return { valid: false, reason: 'Truncated authenticatorData' };
+    }
+
+    const rpId = storedCred.rpId || location.hostname;
+    const expectedRpIdHash = new Uint8Array(
+      await crypto.subtle.digest('SHA-256', new TextEncoder().encode(rpId))
+    );
+    if (!bytesEqual(authData.slice(0, 32), expectedRpIdHash)) {
+      return { valid: false, reason: 'WebAuthn rpIdHash mismatch' };
+    }
+
+    const flags = authData[32];
+    const userPresent = (flags & 0x01) !== 0;
+    const userVerified = (flags & 0x04) !== 0;
+    if (!userPresent) {
+      return { valid: false, reason: 'Authenticator did not confirm user presence' };
+    }
+
+    const signCount =
+      ((authData[33] << 24) | (authData[34] << 16) | (authData[35] << 8) | authData[36]) >>> 0;
+    const prevSignCount = Number(storedCred.signCount || 0);
+    if ((signCount > 0 || prevSignCount > 0) && signCount <= prevSignCount) {
+      return { valid: false, reason: 'Authenticator signature counter did not advance (possible replay or cloned key)' };
+    }
+
+    const clientDataHash = new Uint8Array(await crypto.subtle.digest('SHA-256', clientDataBytes));
+    const signedData = new Uint8Array(authData.length + clientDataHash.length);
+    signedData.set(authData, 0);
+    signedData.set(clientDataHash, authData.length);
+
+    const spkiBytes = base64ToUint8Array(storedCred.publicKeySpkiB64);
+    const sigBytes = new Uint8Array(resp.signature);
+    const alg = Number(storedCred.publicKeyAlg || -7);
+
+    let sigOk = false;
+    if (alg === -7) {
+      const pubKey = await crypto.subtle.importKey(
+        'spki',
+        spkiBytes,
+        { name: 'ECDSA', namedCurve: 'P-256' },
+        false,
+        ['verify']
+      );
+      const rawSig = derEcdsaSigToP1363(sigBytes, 32);
+      sigOk = await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, pubKey, rawSig, signedData);
+    } else if (alg === -257) {
+      const pubKey = await crypto.subtle.importKey(
+        'spki',
+        spkiBytes,
+        { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+        false,
+        ['verify']
+      );
+      sigOk = await crypto.subtle.verify({ name: 'RSASSA-PKCS1-v1_5' }, pubKey, sigBytes, signedData);
+    } else {
+      return { valid: false, reason: `Unsupported WebAuthn COSE algorithm (${alg})` };
+    }
+
+    if (!sigOk) {
+      return { valid: false, reason: 'Cryptographic WebAuthn assertion signature invalid' };
+    }
+    return { valid: true, signCount, userVerified };
+  }
+
+  function openPassphraseModal(promptText) {
+    const modal = document.getElementById('pamPassphraseModal');
+    const descEl = document.getElementById('pamModalDesc');
+    const inputEl = document.getElementById('pamModalInput');
+    const errorEl = document.getElementById('pamModalError');
+    const cancelBtn = document.getElementById('pamModalCancelBtn');
+    const confirmBtn = document.getElementById('pamModalConfirmBtn');
+
+    if (!modal || !inputEl || !cancelBtn || !confirmBtn) {
+      return Promise.resolve(null);
+    }
+
+    return new Promise((resolve) => {
+      if (descEl && promptText) descEl.textContent = promptText;
+      if (errorEl) {
+        errorEl.textContent = '';
+        errorEl.hidden = true;
+      }
+      inputEl.value = '';
+      modal.hidden = false;
+      setTimeout(() => inputEl.focus(), 0);
+
+      let settled = false;
+      const cleanup = (result) => {
+        if (settled) return;
+        settled = true;
+        modal.hidden = true;
+        inputEl.value = '';
+        cancelBtn.removeEventListener('click', onCancel);
+        confirmBtn.removeEventListener('click', onConfirm);
+        modal.removeEventListener('click', onBackdrop);
+        inputEl.removeEventListener('keydown', onKeyDown);
+        document.removeEventListener('keydown', onDocKeyDown);
+        resolve(result);
+      };
+
+      const onCancel = () => cleanup(null);
+      const onConfirm = () => {
+        const val = inputEl.value;
+        if (!val || !val.trim()) {
+          if (errorEl) {
+            errorEl.textContent = 'Enter your Master Admin Passphrase.';
+            errorEl.hidden = false;
+          }
+          inputEl.focus();
+          return;
+        }
+        cleanup(val);
+      };
+      const onBackdrop = (e) => {
+        if (e.target === modal) cleanup(null);
+      };
+      const onKeyDown = (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          onConfirm();
+        }
+      };
+      const onDocKeyDown = (e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          cleanup(null);
+        }
+      };
+
+      cancelBtn.addEventListener('click', onCancel);
+      confirmBtn.addEventListener('click', onConfirm);
+      modal.addEventListener('click', onBackdrop);
+      inputEl.addEventListener('keydown', onKeyDown);
+      document.addEventListener('keydown', onDocKeyDown);
+    });
+  }
+
   async function verifyAdminStepUp() {
     if (!currentSettings.webAuthnAdminLock) {
       return true;
@@ -1715,6 +2094,18 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const assertion = await navigator.credentials.get(getOptions);
         if (assertion) {
+          const verifyRes = await verifyWebAuthnAssertion(assertion, challenge, stored.webAuthnCredential);
+          if (!verifyRes.valid) {
+            throw new Error(verifyRes.reason);
+          }
+          const updatedCred = Object.assign({}, stored.webAuthnCredential, {
+            signCount: verifyRes.signCount,
+            lastVerifiedAt: new Date().toISOString()
+          });
+          await new Promise((resolve) => {
+            chrome.storage.local.set({ webAuthnCredential: updatedCred }, resolve);
+          });
+
           grantPamSession();
           chrome.runtime.sendMessage({
             action: 'recordAuditLog',
@@ -1722,10 +2113,10 @@ document.addEventListener('DOMContentLoaded', () => {
               domain: location.hostname,
               category: 'adminAuth',
               action: 'webauthn_verify_success',
-              details: 'Hardware-backed biometric verification succeeded (Step-Up Authorized)'
+              details: `Cryptographic WebAuthn assertion verified (signCount=${verifyRes.signCount}, UV=${verifyRes.userVerified})`
             }
           });
-          showPamAlert('Biometric user verification confirmed. Privileged session active for 5 minutes.', 'success');
+          showPamAlert('Cryptographic hardware authenticator verified. Privileged session active for 5 minutes.', 'success');
           return true;
         }
       } catch (err) {
@@ -1744,9 +2135,9 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (stored.pamPassphraseHash && stored.pamPassphraseSalt) {
-      const promptInput = prompt('Enter Master Admin Passphrase to authorize privileged action:');
+      const promptInput = await openPassphraseModal('Enter Master Admin Passphrase to authorize privileged action:');
       if (!promptInput) {
-        showPamAlert('Privileged action aborted: Passphrase prompt dismissed.', 'danger');
+        showPamAlert('Privileged action aborted: Passphrase verification cancelled.', 'danger');
         return false;
       }
       const isValid = await verifyPassphrase(promptInput, stored.pamPassphraseHash, stored.pamPassphraseSalt);
@@ -1825,12 +2216,37 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const credential = await navigator.credentials.create(createOptions);
         if (credential) {
+          const spkiBuf = credential.response && typeof credential.response.getPublicKey === 'function'
+            ? credential.response.getPublicKey()
+            : null;
+          if (!spkiBuf) {
+            throw new Error('Browser did not expose authenticator SPKI public key');
+          }
+          const publicKeyAlg = typeof credential.response.getPublicKeyAlgorithm === 'function'
+            ? credential.response.getPublicKeyAlgorithm()
+            : -7;
+          let initialSignCount = 0;
+          if (typeof credential.response.getAuthenticatorData === 'function') {
+            const enrollAuthData = new Uint8Array(credential.response.getAuthenticatorData());
+            if (enrollAuthData.length >= 37) {
+              initialSignCount =
+                ((enrollAuthData[33] << 24) |
+                  (enrollAuthData[34] << 16) |
+                  (enrollAuthData[35] << 8) |
+                  enrollAuthData[36]) >>> 0;
+            }
+          }
+
           const rawIdHex = Array.from(new Uint8Array(credential.rawId))
             .map(b => b.toString(16).padStart(2, '0')).join('');
 
           const credData = {
             id: credential.id,
             rawIdHex: rawIdHex,
+            publicKeySpkiB64: arrayBufferToBase64(spkiBuf),
+            publicKeyAlg: publicKeyAlg,
+            signCount: initialSignCount,
+            rpId: location.hostname,
             registeredAt: new Date().toISOString()
           };
 
@@ -1844,11 +2260,11 @@ document.addEventListener('DOMContentLoaded', () => {
               domain: location.hostname,
               category: 'adminAuth',
               action: 'webauthn_enroll',
-              details: `Hardware authenticator enrolled (ID: ${credential.id.slice(0, 16)}...)`
+              details: `Hardware authenticator enrolled with pinned SPKI key (alg=${publicKeyAlg}, ID=${credential.id.slice(0, 16)}...)`
             }
           });
 
-          showPamAlert('Biometric / Hardware authenticator successfully enrolled!', 'success');
+          showPamAlert('Biometric / Hardware authenticator successfully enrolled with pinned public key!', 'success');
           grantPamSession();
         }
       } catch (err) {
@@ -1971,28 +2387,34 @@ document.addEventListener('DOMContentLoaded', () => {
             else if (r.id === 2201 || r.id === 2202) scope = 'Header/Referrer Sanitization';
             else if (r.id >= 4000) scope = 'Navigation/SaaS Block';
             else if (r.id >= 3000) scope = 'Custom Script Block';
-            return `Rule #${r.id} (${scope}): ${escapeHtml(r.action.type.toUpperCase())} [${escapeHtml((r.condition && r.condition.urlFilter) || '*')}]`;
+            return `Rule #${r.id} (${scope}): ${r.action.type.toUpperCase()} [${(r.condition && r.condition.urlFilter) || '*'}]`;
           };
 
           dnrAuditResultBox.className = 'audit-verify-alert success';
-          dnrAuditResultBox.innerHTML = `
-            <strong>Declarative Net Request Engine Verified:</strong> ${ruleCount} dynamic rules enforced at socket layer.<br>
-            <span style="font-size: 11px; opacity: 0.9;">
-              Built-in Skimmer Blocks: <strong>${builtinCount}</strong> |
-              Managed Script Blocks: <strong>${customScriptCount}</strong> |
-              Navigation/SaaS Blocks: <strong>${navBlockCount}</strong> |
-              Header Sanitization: <strong>${headerSanitizeCount}</strong> (${escapeHtml(diag.referrerSanitizeMode || 'cross_origin_strip')}) |
-              CSP Rules: <strong>${cspRuleCount}</strong> (${escapeHtml(diag.cspMode)}, ${cspExemptCount} exempt)
-            </span>
-            <div style="margin-top: 8px; font-family: monospace; font-size: 11px; max-height: 140px; overflow-y: auto; background: rgba(0,0,0,0.3); padding: 6px; border-radius: 4px;">
-              ${rules.map(describeRule).join('<br>')}
-            </div>
-          `;
+          renderStructuredAlert(
+            dnrAuditResultBox,
+            [
+              { parts: [{ strong: 'Declarative Net Request Engine Verified:' }, ` ${ruleCount} dynamic rules enforced at socket layer.`] },
+              {
+                small: true,
+                parts: [
+                  'Built-in Skimmer Blocks: ', { strong: String(builtinCount) },
+                  ' | Managed Script Blocks: ', { strong: String(customScriptCount) },
+                  ' | Navigation/SaaS Blocks: ', { strong: String(navBlockCount) },
+                  ' | Header Sanitization: ', { strong: String(headerSanitizeCount) },
+                  ` (${diag.referrerSanitizeMode || 'cross_origin_strip'})`,
+                  ' | CSP Rules: ', { strong: String(cspRuleCount) },
+                  ` (${diag.cspMode}, ${cspExemptCount} exempt)`
+                ]
+              }
+            ],
+            rules.map(describeRule)
+          );
         } else {
           dnrAuditResultBox.className = 'audit-verify-alert danger';
-          dnrAuditResultBox.innerHTML = `
-            <strong>DNR Diagnostics Unavailable:</strong> declarativeNetRequest API is not available or unsupported in this browser environment.
-          `;
+          renderStructuredAlert(dnrAuditResultBox, [
+            { parts: [{ strong: 'DNR Diagnostics Unavailable:' }, ' declarativeNetRequest API is not available or unsupported in this browser environment.'] }
+          ]);
         }
         loadDeclarativeDiagnostics();
       });
@@ -2201,7 +2623,9 @@ document.addEventListener('DOMContentLoaded', () => {
           if (signatureVerifyResultBox) {
             signatureVerifyResultBox.style.display = 'block';
             signatureVerifyResultBox.className = 'audit-verify-alert info';
-            signatureVerifyResultBox.innerHTML = `<strong>Device Keypair Rotated:</strong> Active Key ID is now <code>${escapeHtml(res.keyId)}</code>.`;
+            renderStructuredAlert(signatureVerifyResultBox, [
+              { parts: [{ strong: 'Device Keypair Rotated:' }, ' Active Key ID is now ', { code: res.keyId }, '.'] }
+            ]);
           }
         }
       });
@@ -2229,32 +2653,33 @@ document.addEventListener('DOMContentLoaded', () => {
           const result = await verifySignedExportOffline(parsed, trustedJwkText);
 
           if (result.valid) {
-            const chainNote = result.chainCheck
-              ? ` | Audit Chain: <strong>${escapeHtml(result.chainCheck.reason)}</strong>`
-              : '';
             const deviceNote = result.matchesLocalDevice
               ? 'Matches This Endpoint Key'
               : 'External / Previous Key';
+            const metaParts = [
+              'Key ID: ', { strong: result.keyId },
+              ` (${deviceNote}) | Key Source: `, { strong: result.keySourceLabel }
+            ];
+            if (result.chainCheck) {
+              metaParts.push(' | Audit Chain: ', { strong: result.chainCheck.reason });
+            }
             signatureVerifyResultBox.className = 'audit-verify-alert success';
-            signatureVerifyResultBox.innerHTML = `
-              <strong>ECDSA P-256 Signature Verified (Offline):</strong> Authentic ${escapeHtml(result.packageType)} signed at ${escapeHtml(result.signedAt)}.<br>
-              <span style="font-size: 11px; opacity: 0.9;">
-                Key ID: <strong>${escapeHtml(result.keyId)}</strong> (${deviceNote}) |
-                Key Source: <strong>${escapeHtml(result.keySourceLabel)}</strong>${chainNote}
-              </span><br>
-              <span style="font-family: monospace; font-size: 11px; opacity: 0.85;">Payload SHA-256: ${escapeHtml(result.payloadDigestSha256)}</span>
-            `;
+            renderStructuredAlert(signatureVerifyResultBox, [
+              { parts: [{ strong: 'ECDSA P-256 Signature Verified (Offline):' }, ` Authentic ${result.packageType} signed at ${result.signedAt}.`] },
+              { small: true, parts: metaParts },
+              { mono: true, parts: [`Payload SHA-256: ${result.payloadDigestSha256}`] }
+            ]);
           } else {
             signatureVerifyResultBox.className = 'audit-verify-alert danger';
-            signatureVerifyResultBox.innerHTML = `
-              <strong>Signature Verification Failed:</strong> ${escapeHtml(result.reason)}
-            `;
+            renderStructuredAlert(signatureVerifyResultBox, [
+              { parts: [{ strong: 'Signature Verification Failed:' }, ` ${result.reason}`] }
+            ]);
           }
         } catch (err) {
           signatureVerifyResultBox.className = 'audit-verify-alert danger';
-          signatureVerifyResultBox.innerHTML = `
-            <strong>Verification Error:</strong> ${escapeHtml(err.message || 'Invalid JSON or public key format.')}
-          `;
+          renderStructuredAlert(signatureVerifyResultBox, [
+            { parts: [{ strong: 'Verification Error:' }, ` ${err.message || 'Invalid JSON or public key format.'}`] }
+          ]);
         }
       };
       reader.readAsText(file);
