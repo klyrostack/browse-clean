@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIST_DIR = path.join(ROOT, 'dist');
 
-const RUNTIME_FILES = [
+export const RUNTIME_FILES = [
   'manifest.json',
   'managed_schema.json',
   'background.js',
@@ -51,7 +51,7 @@ function crc32(buf) {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-function buildDeterministicZip(entries) {
+export function buildDeterministicZip(entries) {
   const localParts = [];
   const centralParts = [];
   let offset = 0;
@@ -119,29 +119,44 @@ function buildDeterministicZip(entries) {
   return Buffer.concat([...localParts, centralBuf, eocd]);
 }
 
-const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
-const zipEntries = RUNTIME_FILES.slice()
-  .sort()
-  .map((rel) => {
-    const abs = path.join(ROOT, rel);
-    if (!fs.existsSync(abs)) {
-      throw new Error(`Missing runtime release asset: ${rel}`);
-    }
-    return {
-      name: rel,
-      data: fs.readFileSync(abs)
-    };
-  });
+export function collectRuntimeEntries(manifestOverrides = null) {
+  return RUNTIME_FILES.slice()
+    .sort()
+    .map((rel) => {
+      const abs = path.join(ROOT, rel);
+      if (!fs.existsSync(abs)) {
+        throw new Error(`Missing runtime release asset: ${rel}`);
+      }
+      if (rel === 'manifest.json' && manifestOverrides) {
+        const parsed = JSON.parse(fs.readFileSync(abs, 'utf8'));
+        const merged = Object.assign({}, parsed, manifestOverrides);
+        return {
+          name: rel,
+          data: Buffer.from(JSON.stringify(merged, null, 2) + '\n', 'utf8')
+        };
+      }
+      return {
+        name: rel,
+        data: fs.readFileSync(abs)
+      };
+    });
+}
 
-const zipBuffer = buildDeterministicZip(zipEntries);
-const sha256 = crypto.createHash('sha256').update(zipBuffer).digest('hex');
+const isCliRun = path.resolve(process.argv[1] || '') === fileURLToPath(import.meta.url);
+if (isCliRun) {
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
+  const zipEntries = collectRuntimeEntries();
 
-fs.mkdirSync(DIST_DIR, { recursive: true });
-const zipFilename = `browseclean-v${manifest.version}.zip`;
-const zipPath = path.join(DIST_DIR, zipFilename);
-const shaPath = path.join(DIST_DIR, `browseclean-v${manifest.version}.sha256`);
+  const zipBuffer = buildDeterministicZip(zipEntries);
+  const sha256 = crypto.createHash('sha256').update(zipBuffer).digest('hex');
 
-fs.writeFileSync(zipPath, zipBuffer);
-fs.writeFileSync(shaPath, `${sha256}  ${zipFilename}\n`, 'utf8');
+  fs.mkdirSync(DIST_DIR, { recursive: true });
+  const zipFilename = `browseclean-v${manifest.version}.zip`;
+  const zipPath = path.join(DIST_DIR, zipFilename);
+  const shaPath = path.join(DIST_DIR, `browseclean-v${manifest.version}.sha256`);
 
-console.log(`Built ${path.relative(ROOT, zipPath)} (${zipEntries.length} files, ${zipBuffer.length} bytes, sha256=${sha256})`);
+  fs.writeFileSync(zipPath, zipBuffer);
+  fs.writeFileSync(shaPath, `${sha256}  ${zipFilename}\n`, 'utf8');
+
+  console.log(`Built ${path.relative(ROOT, zipPath)} (${zipEntries.length} files, ${zipBuffer.length} bytes, sha256=${sha256})`);
+}
