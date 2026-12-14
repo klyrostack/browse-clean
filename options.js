@@ -95,6 +95,9 @@ document.addEventListener('DOMContentLoaded', () => {
   const webrtcAuditResultBox = document.getElementById('webrtcAuditResultBox');
   const downloadGpoRegBtn = document.getElementById('downloadGpoRegBtn');
   const downloadGoogleAdminJsonBtn = document.getElementById('downloadGoogleAdminJsonBtn');
+  const downloadMacMobileconfigBtn = document.getElementById('downloadMacMobileconfigBtn');
+  const downloadLinuxPolicyJsonBtn = document.getElementById('downloadLinuxPolicyJsonBtn');
+  const downloadUpdateXmlBtn = document.getElementById('downloadUpdateXmlBtn');
 
   const optDeclarativeSupplyChain = document.getElementById('opt-declarative-supply-chain');
   const optCspHardening = document.getElementById('opt-csp-hardening');
@@ -1282,54 +1285,155 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  function triggerTextDownload(filename, content, mimeType) {
+    const blob = new Blob([content], { type: mimeType || 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  function escapeXmlAttr(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&apos;');
+  }
+
+  function buildEnterprisePolicyPayload(schemaKeys) {
+    const policyPayload = {};
+    const arrayFallbacks = {
+      whitelistedDomains: ['internal.corp', 'jira.company.com'],
+      blockedScriptDomains: ['telemetry.untrusted-vendor.com'],
+      blockedNavigationDomains: ['shadow-ai.example.com'],
+      cspExemptDomains: ['legacy-erp.internal'],
+      dlpCustomPatterns: ['CORP-SECRET-[0-9]{6}']
+    };
+    const enumDefaults = {
+      cspMode: 'standard',
+      dlpEnforcementMode: 'block',
+      referrerSanitizeMode: 'cross_origin_strip',
+      webRtcPolicyMode: 'default_public_interface_only',
+      siemFormat: 'ecs_json'
+    };
+    schemaKeys.forEach((k) => {
+      if (Object.prototype.hasOwnProperty.call(arrayFallbacks, k)) {
+        policyPayload[k] = (Array.isArray(currentSettings[k]) && currentSettings[k].length > 0)
+          ? currentSettings[k]
+          : arrayFallbacks[k];
+      } else if (Object.prototype.hasOwnProperty.call(enumDefaults, k)) {
+        policyPayload[k] = currentSettings[k] || enumDefaults[k];
+      } else if (k === 'siemBatchSize' || k === 'postureHeartbeatMinutes') {
+        policyPayload[k] = parseInt(currentSettings[k], 10) || (k === 'postureHeartbeatMinutes' ? 15 : 10);
+      } else if (['siemEndpoint', 'siemAuthHeader'].includes(k)) {
+        policyPayload[k] = currentSettings[k] || '';
+      } else {
+        policyPayload[k] = currentSettings[k] !== undefined ? Boolean(currentSettings[k]) : true;
+      }
+    });
+    if (!policyPayload.whitelistedDomains) {
+      policyPayload.whitelistedDomains = (Array.isArray(currentSettings.whitelistedDomains) && currentSettings.whitelistedDomains.length > 0)
+        ? currentSettings.whitelistedDomains
+        : arrayFallbacks.whitelistedDomains;
+    }
+    policyPayload.forcedLockedSettings = schemaKeys.slice(0, 10);
+    return policyPayload;
+  }
+
+  function serializePlistValue(val, indent) {
+    const pad = '  '.repeat(indent);
+    if (typeof val === 'boolean') {
+      return `${pad}<${val ? 'true' : 'false'}/>`;
+    }
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      return `${pad}<integer>${Math.trunc(val)}</integer>`;
+    }
+    if (Array.isArray(val)) {
+      if (val.length === 0) return `${pad}<array/>`;
+      const items = val.map((item) => serializePlistValue(item, indent + 1)).join('\n');
+      return `${pad}<array>\n${items}\n${pad}</array>`;
+    }
+    if (val && typeof val === 'object') {
+      const keys = Object.keys(val);
+      if (keys.length === 0) return `${pad}<dict/>`;
+      const entries = keys
+        .map((k) => `${pad}  <key>${escapeXmlAttr(k)}</key>\n${serializePlistValue(val[k], indent + 1)}`)
+        .join('\n');
+      return `${pad}<dict>\n${entries}\n${pad}</dict>`;
+    }
+    return `${pad}<string>${escapeXmlAttr(String(val ?? ''))}</string>`;
+  }
+
+  function buildMacOsMobileconfig(extId, policyPayload) {
+    const domain = `com.google.Chrome.extensions.${extId}`;
+    const rootUuid = 'B2C1E4A0-8E2B-4D1F-9A77-202612140001';
+    const innerUuid = 'B2C1E4A0-8E2B-4D1F-9A77-202612140002';
+    const innerDict = Object.assign(
+      {
+        PayloadDisplayName: 'BrowseClean Enterprise Extension Policy',
+        PayloadIdentifier: domain,
+        PayloadType: domain,
+        PayloadUUID: innerUuid,
+        PayloadVersion: 1
+      },
+      policyPayload
+    );
+
+    const profileObj = {
+      PayloadContent: [innerDict],
+      PayloadDescription: 'Enforces BrowseClean DLP, supply-chain DNR rules, and audit policies for Google Chrome.',
+      PayloadDisplayName: 'BrowseClean Enterprise Shield',
+      PayloadIdentifier: `com.browseclean.mdm.${extId}`,
+      PayloadOrganization: 'Enterprise Security',
+      PayloadRemovalDisallowed: true,
+      PayloadScope: 'System',
+      PayloadType: 'Configuration',
+      PayloadUUID: rootUuid,
+      PayloadVersion: 1
+    };
+
+    return [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+      '<plist version="1.0">',
+      serializePlistValue(profileObj, 0),
+      '</plist>',
+      ''
+    ].join('\n');
+  }
+
   if (downloadGpoRegBtn) {
     downloadGpoRegBtn.addEventListener('click', () => {
       chrome.runtime.sendMessage({ action: 'getEnterpriseDiagnostics' }, (res) => {
         const extId = (res && res.extensionId) ? res.extensionId : 'EXTENSION_ID_HERE';
         const schemaKeys = (res && res.schemaKeys) ? res.schemaKeys : DEFAULT_SCHEMA_KEYS;
+        const payload = buildEnterprisePolicyPayload(schemaKeys);
 
         let regContent = 'Windows Registry Editor Version 5.00\r\n\r\n';
-        regContent += `; BrowseClean Enterprise Policy Template\r\n`;
+        regContent += '; BrowseClean Enterprise Policy Template\r\n';
         regContent += `; Extension ID: ${extId}\r\n\r\n`;
         regContent += `[HKEY_LOCAL_MACHINE\\Software\\Policies\\Google\\Chrome\\3rdparty\\extensions\\${extId}\\policy]\r\n`;
 
-        const arrayDefaults = {
-          whitelistedDomains: ['internal.corp', 'jira.company.com'],
-          blockedScriptDomains: ['telemetry.untrusted-vendor.com'],
-          blockedNavigationDomains: ['shadow-ai.example.com'],
-          cspExemptDomains: ['legacy-erp.internal'],
-          dlpCustomPatterns: ['CORP-SECRET-[0-9]{6}']
-        };
         const deferredArraySections = [];
-
-        const stringDefaults = {
-          webRtcPolicyMode: 'default_public_interface_only',
-          siemEndpoint: '',
-          siemAuthHeader: '',
-          siemFormat: 'ecs_json',
-          cspMode: 'standard',
-          dlpEnforcementMode: 'block',
-          referrerSanitizeMode: 'cross_origin_strip'
-        };
-
-        schemaKeys.forEach(key => {
-          if (Object.prototype.hasOwnProperty.call(arrayDefaults, key)) {
-            const list = (Array.isArray(currentSettings[key]) && currentSettings[key].length > 0)
-              ? currentSettings[key]
-              : arrayDefaults[key];
-            deferredArraySections.push({ key, list });
-          } else if (Object.prototype.hasOwnProperty.call(stringDefaults, key)) {
-            const rawVal = (currentSettings[key] !== undefined && currentSettings[key] !== '')
-              ? currentSettings[key]
-              : stringDefaults[key];
-            const escapedVal = String(rawVal).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-            regContent += `"${key}"="${escapedVal}"\r\n`;
-          } else if (key === 'siemBatchSize' || key === 'postureHeartbeatMinutes') {
-            const fallbackInt = key === 'postureHeartbeatMinutes' ? 15 : 10;
-            const numVal = (parseInt(currentSettings[key], 10) || fallbackInt).toString(16).padStart(8, '0');
+        Object.keys(payload).forEach((key) => {
+          if (key === 'forcedLockedSettings') return;
+          const val = payload[key];
+          if (Array.isArray(val)) {
+            deferredArraySections.push({ key, list: val });
+          } else if (typeof val === 'number') {
+            const numVal = val.toString(16).padStart(8, '0');
             regContent += `"${key}"=dword:${numVal}\r\n`;
+          } else if (typeof val === 'boolean') {
+            regContent += `"${key}"=dword:${val ? '00000001' : '00000000'}\r\n`;
           } else {
-            regContent += `"${key}"=dword:00000001\r\n`;
+            const escapedVal = String(val).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+            regContent += `"${key}"="${escapedVal}"\r\n`;
           }
         });
 
@@ -1340,15 +1444,7 @@ document.addEventListener('DOMContentLoaded', () => {
           });
         });
 
-        const blob = new Blob([regContent], { type: 'text/plain;charset=utf-8' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `browseclean-enterprise-policy-${extId}.reg`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        URL.revokeObjectURL(url);
+        triggerTextDownload(`browseclean-enterprise-policy-${extId}.reg`, regContent, 'text/plain;charset=utf-8');
       });
     });
   }
@@ -1357,50 +1453,66 @@ document.addEventListener('DOMContentLoaded', () => {
     downloadGoogleAdminJsonBtn.addEventListener('click', () => {
       chrome.runtime.sendMessage({ action: 'getEnterpriseDiagnostics' }, (res) => {
         const schemaKeys = (res && res.schemaKeys) ? res.schemaKeys : DEFAULT_SCHEMA_KEYS;
-        const policyPayload = {};
-        const arrayFallbacks = {
-          blockedScriptDomains: ['telemetry.untrusted-vendor.com'],
-          blockedNavigationDomains: ['shadow-ai.example.com'],
-          cspExemptDomains: ['legacy-erp.internal'],
-          dlpCustomPatterns: ['CORP-SECRET-[0-9]{6}']
-        };
-        const enumDefaults = {
-          cspMode: 'standard',
-          dlpEnforcementMode: 'block',
-          referrerSanitizeMode: 'cross_origin_strip',
-          webRtcPolicyMode: 'default_public_interface_only',
-          siemFormat: 'ecs_json'
-        };
-        schemaKeys.forEach(k => {
-          if (Object.prototype.hasOwnProperty.call(arrayFallbacks, k)) {
-            policyPayload[k] = (Array.isArray(currentSettings[k]) && currentSettings[k].length > 0)
-              ? currentSettings[k]
-              : arrayFallbacks[k];
-          } else if (Object.prototype.hasOwnProperty.call(enumDefaults, k)) {
-            policyPayload[k] = currentSettings[k] || enumDefaults[k];
-          } else if (k === 'siemBatchSize' || k === 'postureHeartbeatMinutes') {
-            policyPayload[k] = parseInt(currentSettings[k], 10) || (k === 'postureHeartbeatMinutes' ? 15 : 10);
-          } else if (['siemEndpoint', 'siemAuthHeader'].includes(k)) {
-            policyPayload[k] = currentSettings[k] || '';
-          } else {
-            policyPayload[k] = true;
-          }
-        });
-        policyPayload.whitelistedDomains = (Array.isArray(currentSettings.whitelistedDomains) && currentSettings.whitelistedDomains.length > 0)
-          ? currentSettings.whitelistedDomains
-          : ['internal.corp', 'jira.company.com'];
-        policyPayload.forcedLockedSettings = schemaKeys.slice(0, 10);
+        const policyPayload = buildEnterprisePolicyPayload(schemaKeys);
+        triggerTextDownload('browseclean-google-admin-policy.json', JSON.stringify(policyPayload, null, 2), 'application/json;charset=utf-8');
+      });
+    });
+  }
 
-        const jsonStr = JSON.stringify(policyPayload, null, 2);
-        const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = 'browseclean-google-admin-policy.json';
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        URL.revokeObjectURL(url);
+  if (downloadMacMobileconfigBtn) {
+    downloadMacMobileconfigBtn.addEventListener('click', () => {
+      chrome.runtime.sendMessage({ action: 'getEnterpriseDiagnostics' }, (res) => {
+        const extId = (res && res.extensionId) ? res.extensionId : 'EXTENSION_ID_HERE';
+        const schemaKeys = (res && res.schemaKeys) ? res.schemaKeys : DEFAULT_SCHEMA_KEYS;
+        const policyPayload = buildEnterprisePolicyPayload(schemaKeys);
+        const plistXml = buildMacOsMobileconfig(extId, policyPayload);
+        triggerTextDownload(`browseclean-macos-policy-${extId}.mobileconfig`, plistXml, 'application/x-apple-aspen-config;charset=utf-8');
+      });
+    });
+  }
+
+  if (downloadLinuxPolicyJsonBtn) {
+    downloadLinuxPolicyJsonBtn.addEventListener('click', () => {
+      chrome.runtime.sendMessage({ action: 'getEnterpriseDiagnostics' }, (res) => {
+        const extId = (res && res.extensionId) ? res.extensionId : 'EXTENSION_ID_HERE';
+        const schemaKeys = (res && res.schemaKeys) ? res.schemaKeys : DEFAULT_SCHEMA_KEYS;
+        const policyPayload = buildEnterprisePolicyPayload(schemaKeys);
+        const linuxManagedJson = {
+          '3rdparty': {
+            extensions: {
+              [extId]: policyPayload
+            }
+          }
+        };
+        triggerTextDownload(
+          `browseclean-linux-managed-policy-${extId}.json`,
+          JSON.stringify(linuxManagedJson, null, 2),
+          'application/json;charset=utf-8'
+        );
+      });
+    });
+  }
+
+  if (downloadUpdateXmlBtn) {
+    downloadUpdateXmlBtn.addEventListener('click', () => {
+      chrome.runtime.sendMessage({ action: 'getEnterpriseDiagnostics' }, (res) => {
+        const extId = (res && res.extensionId) ? res.extensionId : 'EXTENSION_ID_HERE';
+        const manifest = (chrome.runtime && typeof chrome.runtime.getManifest === 'function')
+          ? chrome.runtime.getManifest()
+          : { version: '1.2.0', minimum_chrome_version: '109' };
+        const ver = manifest.version || '1.2.0';
+        const minChrome = manifest.minimum_chrome_version || '109';
+        const codebase = `https://extensions.browseclean.internal/enterprise/browseclean-enterprise-v${ver}.crx`;
+        const xml = [
+          "<?xml version='1.0' encoding='UTF-8'?>",
+          "<gupdate xmlns='http://www.google.com/update2/response' protocol='2.0'>",
+          `  <app appid='${escapeXmlAttr(extId)}'>`,
+          `    <updatecheck codebase='${escapeXmlAttr(codebase)}' version='${escapeXmlAttr(ver)}' prodversionmin='${escapeXmlAttr(minChrome)}' />`,
+          '  </app>',
+          '</gupdate>',
+          ''
+        ].join('\n');
+        triggerTextDownload('update_manifest.xml', xml, 'application/xml;charset=utf-8');
       });
     });
   }
