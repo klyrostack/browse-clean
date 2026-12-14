@@ -25,20 +25,26 @@ jobs:
       - name: Run unit & integration test suite
         run: npm test
 
-      - name: Build deterministic release package
-        run: npm run build
+      - name: Build deterministic release & enterprise CRX3 packages
+        run: |
+          npm run build
+          npm run build:enterprise
 
-      - name: Verify release package checksum & archive contents
+      - name: Verify release checksums & archive integrity
         run: |
           sha256sum -c dist/*.sha256
           unzip -t dist/*.zip
+          test -s dist/update_manifest.xml
 
-      - name: Upload release archive artifact
+      - name: Upload release and enterprise deployment artifacts
         uses: actions/upload-artifact@v4
         with:
           name: browseclean-release
           path: |
             dist/*.zip
+            dist/*.crx
+            dist/update_manifest.xml
+            dist/browseclean-enterprise-meta.json
             dist/*.sha256
           if-no-files-found: error
 
