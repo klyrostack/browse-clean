@@ -1,0 +1,175 @@
+(function () {
+  'use strict';
+
+  const tokenInput = document.getElementById('fleetTokenInput');
+  const refreshBtn = document.getElementById('refreshBtn');
+  const kpiTotal = document.getElementById('kpiTotal');
+  const kpiHealthy = document.getElementById('kpiHealthy');
+  const kpiHealed = document.getElementById('kpiHealed');
+  const kpiDrifted = document.getElementById('kpiDrifted');
+  const kpiTampered = document.getElementById('kpiTampered');
+  const lastUpdatedLabel = document.getElementById('lastUpdatedLabel');
+  const endpointsTbody = document.getElementById('endpointsTbody');
+  const alertsList = document.getElementById('alertsList');
+  const policyMetaBox = document.getElementById('policyMetaBox');
+  const policyJsonEditor = document.getElementById('policyJsonEditor');
+  const policyNoteInput = document.getElementById('policyNoteInput');
+  const publishPolicyBtn = document.getElementById('publishPolicyBtn');
+  const downloadSignedPolicyBtn = document.getElementById('downloadSignedPolicyBtn');
+  const publishStatusBox = document.getElementById('publishStatusBox');
+
+  let currentSignedPolicy = null;
+
+  function renderEndpoints(endpoints) {
+    endpointsTbody.replaceChildren();
+    if (!endpoints || endpoints.length === 0) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 8;
+      td.className = 'muted';
+      td.textContent = 'No endpoints have streamed posture heartbeats yet.';
+      tr.appendChild(td);
+      endpointsTbody.appendChild(tr);
+      return;
+    }
+
+    endpoints.forEach((ep) => {
+      const tr = document.createElement('tr');
+      const cells = [
+        ep.endpointId || 'unknown',
+        ep.status || 'unknown',
+        ep.policyHash ? `${ep.policyHash.slice(0, 14)}...` : 'N/A',
+        `${ep.dnrRuleCount ?? 0}/${ep.expectedDnrRuleCount ?? 0}`,
+        ep.webRtcSocketPolicy || 'unknown',
+        ep.pamEnabled ? 'Enabled' : 'Disabled',
+        ep.auditChainValid ? `Valid (${ep.auditChainLength ?? 0})` : 'Compromised',
+        ep.lastSeenAt || ''
+      ];
+      cells.forEach((text, idx) => {
+        const td = document.createElement('td');
+        td.textContent = text;
+        if (idx === 1) {
+          td.className = ep.status === 'healthy' ? 'ok' : (ep.status === 'healed' ? 'info' : 'danger');
+        }
+        if (idx === 6) {
+          td.className = ep.auditChainValid ? 'ok' : 'danger';
+        }
+        tr.appendChild(td);
+      });
+      endpointsTbody.appendChild(tr);
+    });
+  }
+
+  function renderAlerts(alerts) {
+    alertsList.replaceChildren();
+    if (!alerts || alerts.length === 0) {
+      const li = document.createElement('li');
+      li.className = 'alert-item muted';
+      li.textContent = 'No drift or security alerts recorded.';
+      alertsList.appendChild(li);
+      return;
+    }
+
+    alerts.forEach((alert) => {
+      const li = document.createElement('li');
+      li.className = 'alert-item';
+
+      const head = document.createElement('strong');
+      head.className = alert.severity === 'critical' || alert.severity === 'high' ? 'danger' : 'warn';
+      head.textContent = `[${alert.severity || 'info'}] ${alert.endpointId} — ${alert.category}:${alert.action}`;
+
+      const body = document.createElement('span');
+      body.textContent = alert.message || '';
+
+      const ts = document.createElement('span');
+      ts.className = 'muted';
+      ts.textContent = alert.timestamp || '';
+
+      li.appendChild(head);
+      li.appendChild(body);
+      li.appendChild(ts);
+      alertsList.appendChild(li);
+    });
+  }
+
+  function renderPolicyPanel(signed) {
+    currentSignedPolicy = signed || null;
+    if (!signed) return;
+    policyMetaBox.textContent = `Key ID: ${signed.attestation?.keyId || 'N/A'} | Hash: ${(signed.policyHash || '').slice(0, 20)}... | Signed: ${signed.signedAt}`;
+    if (!policyJsonEditor.dataset.dirty) {
+      policyJsonEditor.value = JSON.stringify(signed.policy || {}, null, 2);
+    }
+  }
+
+  async function refreshSummary() {
+    try {
+      const res = await fetch('/api/v1/fleet/summary');
+      const data = await res.json();
+      kpiTotal.textContent = String(data.counts?.totalEndpoints ?? 0);
+      kpiHealthy.textContent = String(data.counts?.healthy ?? 0);
+      kpiHealed.textContent = String(data.counts?.healed ?? 0);
+      kpiDrifted.textContent = String(data.counts?.drifted ?? 0);
+      kpiTampered.textContent = String(data.counts?.tamperedAuditChains ?? 0);
+      lastUpdatedLabel.textContent = `Updated ${new Date().toLocaleTimeString()}`;
+
+      renderEndpoints(data.endpoints);
+      renderAlerts(data.recentAlerts);
+      renderPolicyPanel(data.signedPolicy);
+    } catch (err) {
+      lastUpdatedLabel.textContent = `Sync error: ${err.message}`;
+    }
+  }
+
+  policyJsonEditor.addEventListener('input', () => {
+    policyJsonEditor.dataset.dirty = 'true';
+  });
+
+  publishPolicyBtn.addEventListener('click', async () => {
+    publishStatusBox.hidden = false;
+    try {
+      const parsedPolicy = JSON.parse(policyJsonEditor.value);
+      const headers = { 'Content-Type': 'application/json' };
+      const token = tokenInput.value.trim();
+      if (token) headers.Authorization = `Bearer ${token}`;
+
+      const res = await fetch('/api/v1/policy', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          policy: parsedPolicy,
+          note: policyNoteInput.value.trim()
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        publishStatusBox.className = 'status-banner danger';
+        publishStatusBox.textContent = data.error || `HTTP ${res.status}`;
+        return;
+      }
+      delete policyJsonEditor.dataset.dirty;
+      renderPolicyPanel(data);
+      publishStatusBox.className = 'status-banner ok';
+      publishStatusBox.textContent = `Signed & published policy (${(data.policyHash || '').slice(0, 16)}...)`;
+    } catch (err) {
+      publishStatusBox.className = 'status-banner danger';
+      publishStatusBox.textContent = `Publish error: ${err.message}`;
+    }
+  });
+
+  downloadSignedPolicyBtn.addEventListener('click', () => {
+    if (!currentSignedPolicy) return;
+    const blob = new Blob([JSON.stringify(currentSignedPolicy, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `browseclean-signed-policy-${currentSignedPolicy.attestation?.keyId || 'fleet'}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  });
+
+  refreshBtn.addEventListener('click', refreshSummary);
+  refreshSummary();
+  setInterval(refreshSummary, 15000);
+})();
