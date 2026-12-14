@@ -24,6 +24,10 @@ check(manifest.manifest_version === 3, 'manifest_version must be 3');
 check(typeof manifest.name === 'string' && manifest.name.length > 0, 'manifest.name must be non-empty');
 check(typeof manifest.version === 'string' && /^\d+\.\d+\.\d+/.test(manifest.version), 'manifest.version must follow semver');
 check(
+  typeof manifest.minimum_chrome_version === 'string' && parseInt(manifest.minimum_chrome_version, 10) >= 109,
+  'manifest.minimum_chrome_version must be declared and >= 109'
+);
+check(
   manifest.background && manifest.background.service_worker,
   'manifest.background.service_worker must be declared'
 );
@@ -100,10 +104,18 @@ check(!/\b(?:window\.)?prompt\s*\(/.test(optionsSrc), 'options.js must not call 
 check(!/createElement\s*\(\s*['"]script['"]\s*\)/.test(engineSrc), 'engine.js must not inject inline <script> tags');
 check(!/storage\.local\.set\s*\(\s*\{[^}]*privateKeyJwk/.test(backgroundSrc), 'background.js must never write privateKeyJwk to chrome.storage.local');
 
+const fleetAppPath = path.join(ROOT, 'fleet-console/public/app.js');
+if (fs.existsSync(fleetAppPath)) {
+  const fleetAppSrc = fs.readFileSync(fleetAppPath, 'utf8');
+  check(!/\.innerHTML\b/.test(fleetAppSrc), 'fleet-console/public/app.js must not use .innerHTML sinks');
+  check(!/\b(?:window\.)?prompt\s*\(/.test(fleetAppSrc), 'fleet-console/public/app.js must not call prompt()');
+}
+
 // 5. HTML DOM element ID consistency check
 for (const [htmlFile, jsFile] of [
   ['options.html', 'options.js'],
-  ['popup.html', 'popup.js']
+  ['popup.html', 'popup.js'],
+  ['fleet-console/public/index.html', 'fleet-console/public/app.js']
 ]) {
   const html = fs.readFileSync(path.join(ROOT, htmlFile), 'utf8');
   const js = fs.readFileSync(path.join(ROOT, jsFile), 'utf8');
@@ -126,7 +138,10 @@ const jsFilesToCheck = [
   'eslint.config.mjs',
   'playwright.config.mjs',
   'scripts/validate-extension.mjs',
-  'scripts/package-release.mjs'
+  'scripts/package-release.mjs',
+  'scripts/package-enterprise.mjs',
+  'fleet-console/server.mjs',
+  'fleet-console/public/app.js'
 ];
 for (const rel of jsFilesToCheck) {
   const fullPath = path.join(ROOT, rel);
