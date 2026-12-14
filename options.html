@@ -797,10 +797,34 @@
 
           <div class="action-row">
             <div>
-              <span class="action-title">Download Google Admin & Jamf Policy (JSON)</span>
-              <p class="action-desc">Download a standardized configuration payload formatted for direct upload into Google Admin Console or macOS Jamf MDM profiles.</p>
+              <span class="action-title">Download Google Admin &amp; Cloud Policy (JSON)</span>
+              <p class="action-desc">Download a standardized managed configuration payload for direct upload into Google Admin Console or Intune policy schemas.</p>
             </div>
             <button id="downloadGoogleAdminJsonBtn" class="btn btn-secondary">Download Policy JSON</button>
+          </div>
+
+          <div class="action-row">
+            <div>
+              <span class="action-title">Download macOS MDM Profile (.mobileconfig)</span>
+              <p class="action-desc">Generates a Jamf / Kandji / Intune Apple Configuration Profile targeting <code>com.google.Chrome.extensions.&lt;extId&gt;</code> with managed keys and forced locks.</p>
+            </div>
+            <button id="downloadMacMobileconfigBtn" class="btn btn-secondary">Download .mobileconfig</button>
+          </div>
+
+          <div class="action-row">
+            <div>
+              <span class="action-title">Download Linux Chrome Managed Policy (/etc/opt/chrome/policies/managed)</span>
+              <p class="action-desc">Exports a ready-to-deploy <code>3rdparty.extensions</code> JSON policy file for Chromium/Chrome Linux fleets.</p>
+            </div>
+            <button id="downloadLinuxPolicyJsonBtn" class="btn btn-secondary">Download Linux JSON</button>
+          </div>
+
+          <div class="action-row">
+            <div>
+              <span class="action-title">Download Self-Hosted Update Manifest (update_manifest.xml)</span>
+              <p class="action-desc">Generates a Chrome <code>ExtensionInstallForcelist</code> XML update descriptor for private intranet .crx3 hosting.</p>
+            </div>
+            <button id="downloadUpdateXmlBtn" class="btn btn-secondary">Download update.xml</button>
           </div>
         </div>
 
