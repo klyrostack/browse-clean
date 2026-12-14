@@ -1,6 +1,6 @@
 {
   "name": "browseclean",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Zero-Telemetry Enterprise Privacy, DLP & Compliance Chrome Extension (Manifest V3)",
   "private": true,
   "type": "module",
@@ -14,7 +14,9 @@
     "validate": "node scripts/validate-extension.mjs",
     "lint": "node scripts/validate-extension.mjs && eslint .",
     "build": "node scripts/package-release.mjs",
-    "ci": "npm run validate && npm test && npm run build"
+    "build:enterprise": "node scripts/package-enterprise.mjs",
+    "start:fleet": "node fleet-console/server.mjs",
+    "ci": "npm run validate && npm test && npm run build && npm run build:enterprise"
   },
   "devDependencies": {
     "@eslint/js": "^9.17.0",
