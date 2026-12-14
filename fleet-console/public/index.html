@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>BrowseClean — Enterprise Fleet Console</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>BrowseClean Central Fleet Console</h1>
+      <p class="subtitle">Real-time posture telemetry aggregation, drift remediation monitor, and signed policy publishing.</p>
+    </div>
+    <div class="topbar-actions">
+      <input type="password" id="fleetTokenInput" placeholder="Optional Bearer Token" autocomplete="off">
+      <button type="button" id="refreshBtn" class="btn btn-secondary">Refresh Fleet</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="kpi-grid">
+      <div class="kpi-card">
+        <span class="kpi-val" id="kpiTotal">0</span>
+        <span class="kpi-lbl">Tracked Endpoints</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-val ok" id="kpiHealthy">0</span>
+        <span class="kpi-lbl">Healthy</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-val info" id="kpiHealed">0</span>
+        <span class="kpi-lbl">Auto-Healed</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-val warn" id="kpiDrifted">0</span>
+        <span class="kpi-lbl">Active Drift</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-val danger" id="kpiTampered">0</span>
+        <span class="kpi-lbl">Audit Integrity Alerts</span>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <h2>Endpoint Posture Fleet</h2>
+        <span id="lastUpdatedLabel" class="muted">Syncing...</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Endpoint / Extension</th>
+              <th>Status</th>
+              <th>Policy Hash</th>
+              <th>DNR Rules</th>
+              <th>WebRTC Socket</th>
+              <th>PAM Lock</th>
+              <th>Audit Chain</th>
+              <th>Last Seen</th>
+            </tr>
+          </thead>
+          <tbody id="endpointsTbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="split-grid">
+      <div class="panel">
+        <div class="panel-header">
+          <h2>Recent Drift &amp; Security Alerts</h2>
+        </div>
+        <ul id="alertsList" class="alert-list"></ul>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <h2>Signed Fleet Policy Publisher (ECDSA P-256)</h2>
+        </div>
+        <div class="policy-meta" id="policyMetaBox"></div>
+        <textarea id="policyJsonEditor" rows="12" spellcheck="false"></textarea>
+        <div class="policy-actions">
+          <input type="text" id="policyNoteInput" placeholder="Release note (e.g. Q4 Shadow-AI hardening)">
+          <button type="button" id="publishPolicyBtn" class="btn btn-primary">Sign &amp; Publish Policy</button>
+          <button type="button" id="downloadSignedPolicyBtn" class="btn btn-secondary">Download Signed Snapshot</button>
+        </div>
+        <div id="publishStatusBox" class="status-banner" hidden></div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>
