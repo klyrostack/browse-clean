@@ -78,7 +78,7 @@ test.describe('BrowseClean MV3 Extension E2E', () => {
 
     // Wait until dynamic DNR rules are compiled on initial extension install
     await expect.poll(async () => {
-      return serviceWorker.evaluate(() => new Promise((r) => chrome.declarativeNetRequest.getDynamicRules((rules) => r(rules.length))));
+      return serviceWorker.evaluate(() => new Promise((r) => globalThis.chrome.declarativeNetRequest.getDynamicRules((rules) => r(rules.length))));
     }, { timeout: 10_000 }).toBeGreaterThanOrEqual(13);
   });
 
