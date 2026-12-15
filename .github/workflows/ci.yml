@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   validate-unit-build:
     name: Validate, Unit Tests & Reproducible Release Build
@@ -32,8 +36,8 @@ jobs:
 
       - name: Verify release checksums & archive integrity
         run: |
-          sha256sum -c dist/*.sha256
-          unzip -t dist/*.zip
+          (cd dist && for f in *.sha256; do sha256sum -c "$f"; done)
+          for z in dist/*.zip; do unzip -t "$z"; done
           test -s dist/update_manifest.xml
 
       - name: Upload release and enterprise deployment artifacts
