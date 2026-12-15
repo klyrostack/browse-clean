@@ -311,7 +311,7 @@ function syncDeclarativeSupplyChainRules(settings, whitelistedDomains, logPolicy
 
     const cspExclusions = Array.from(new Set([...whitelist, ...cspExempt]));
     const cspCondition = {
-      urlFilter: '|http*',
+      urlFilter: '|http',
       resourceTypes: ['main_frame', 'sub_frame']
     };
     if (whitelist.length > 0) {
@@ -349,7 +349,7 @@ function syncDeclarativeSupplyChainRules(settings, whitelistedDomains, logPolicy
       : TRACKING_REQUEST_HEADERS_CROSS_ORIGIN;
 
     const reqCondition = {
-      urlFilter: '|http*',
+      urlFilter: '|http',
       resourceTypes: HEADER_SANITIZE_RESOURCE_TYPES
     };
     if (sanitizeMode === 'cross_origin_strip') {
@@ -371,7 +371,7 @@ function syncDeclarativeSupplyChainRules(settings, whitelistedDomains, logPolicy
     });
 
     const secondaryCondition = {
-      urlFilter: '|http*',
+      urlFilter: '|http',
       resourceTypes: sanitizeMode === 'strict_all_strip'
         ? ['main_frame', 'sub_frame']
         : HEADER_SANITIZE_RESOURCE_TYPES
@@ -383,7 +383,7 @@ function syncDeclarativeSupplyChainRules(settings, whitelistedDomains, logPolicy
 
     newRules.push({
       id: 2202,
-      priority: 2,
+      priority: 1,
       action: sanitizeMode === 'strict_all_strip'
         ? {
             type: 'modifyHeaders',
