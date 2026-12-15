@@ -811,7 +811,7 @@
    * Inbound: Scrubs invisible zero-width characters (steganographic tracking watermarks)
    * Outbound: Detects sensitive API keys / credentials and prevents unauthorized background paste siphoning
    */
-  const ZERO_WIDTH_REGEX = /[\u200B\u200C\u200D\uFEFF\u2060\u180E\u200E\u200F\u202A-\u202E]/g;
+  const ZERO_WIDTH_REGEX = /(?:\u200B|\u200C|\u200D|\uFEFF|\u2060|\u180E|\u200E|\u200F|[\u202A-\u202E])/g;
 
   const BUILTIN_DLP_DETECTORS = [
     { label: 'AWS Access Key', regex: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/ },
