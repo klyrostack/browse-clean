@@ -2552,15 +2552,6 @@ document.addEventListener('DOMContentLoaded', () => {
     return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
   }
 
-  function base64ToUint8Array(b64) {
-    const bin = atob(b64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) {
-      bytes[i] = bin.charCodeAt(i);
-    }
-    return bytes;
-  }
-
   async function verifyAuditTrailOffline(auditTrail) {
     if (!Array.isArray(auditTrail) || auditTrail.length === 0) {
       return { valid: true, count: 0, reason: 'Genesis state (0 events)' };
