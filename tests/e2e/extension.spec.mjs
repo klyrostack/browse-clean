@@ -75,6 +75,11 @@ test.describe('BrowseClean MV3 Extension E2E', () => {
       serviceWorker = await context.waitForEvent('serviceworker', { timeout: 15_000 });
     }
     extensionId = new URL(serviceWorker.url()).host;
+
+    // Wait until dynamic DNR rules are compiled on initial extension install
+    await expect.poll(async () => {
+      return serviceWorker.evaluate(() => new Promise((r) => chrome.declarativeNetRequest.getDynamicRules((rules) => r(rules.length))));
+    }, { timeout: 10_000 }).toBeGreaterThanOrEqual(13);
   });
 
   test.afterAll(async () => {
@@ -89,6 +94,7 @@ test.describe('BrowseClean MV3 Extension E2E', () => {
     page.on('pageerror', (err) => errors.push(err.message));
 
     await page.goto(`chrome-extension://${extensionId}/options.html`, { waitUntil: 'domcontentloaded' });
+    await page.locator('.nav-link[data-tab="backup"]').click();
     await expect(page.locator('#runPostureCheckBtn')).toBeVisible();
     await page.locator('#runPostureCheckBtn').click();
     await expect(page.locator('#postureResultBox')).toBeVisible();
@@ -140,6 +146,7 @@ test.describe('BrowseClean MV3 Extension E2E', () => {
     expect(fetchOutcome).toMatch(/BrowseClean DLP blocked/);
 
     await page.goto(`chrome-extension://${extensionId}/options.html`, { waitUntil: 'domcontentloaded' });
+    await page.locator('.nav-link[data-tab="backup"]').click();
     await page.locator('#auditDnrBtn').click();
     await expect(page.locator('#dnrAuditResultBox')).toContainText('Declarative Net Request Engine Verified');
     await page.close();
