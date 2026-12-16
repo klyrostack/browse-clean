@@ -14,25 +14,25 @@
         <span class="brand-name">BrowseClean</span>
         <span class="brand-role">Settings</span>
       </div>
-      <nav class="nav">
-        <button class="nav-link active" data-tab="general">Modules</button>
-        <button class="nav-link" data-tab="whitelist">Whitelist</button>
-        <button class="nav-link" data-tab="custom-rules">Custom Selectors</button>
-        <button class="nav-link" data-tab="backup">Data Management</button>
+      <nav class="nav" role="tablist" aria-label="BrowseClean Settings Sections">
+        <button id="nav-tab-general" class="nav-link active" role="tab" aria-selected="true" aria-controls="tab-general" data-tab="general">Modules</button>
+        <button id="nav-tab-whitelist" class="nav-link" role="tab" aria-selected="false" aria-controls="tab-whitelist" data-tab="whitelist">Whitelist</button>
+        <button id="nav-tab-custom-rules" class="nav-link" role="tab" aria-selected="false" aria-controls="tab-custom-rules" data-tab="custom-rules">Custom Selectors</button>
+        <button id="nav-tab-backup" class="nav-link" role="tab" aria-selected="false" aria-controls="tab-backup" data-tab="backup">Data Management</button>
       </nav>
     </aside>
 
     <!-- Content -->
     <main class="content">
       <!-- Tab 1: General Modules -->
-      <section id="tab-general" class="pane active">
+      <section id="tab-general" class="pane active" role="tabpanel" aria-labelledby="nav-tab-general">
         <div class="pane-header">
           <h1>Protection Modules</h1>
           <p class="subtitle">Configure automated DOM filtering and suppression rules.</p>
         </div>
 
         <!-- Enterprise Status Banner -->
-        <div id="enterpriseStatus" class="enterprise-status" style="display: none;">
+        <div id="enterpriseStatus" class="enterprise-status" role="status" aria-live="polite" style="display: none;">
           <div class="enterprise-status-icon">
             <span class="enterprise-dot"></span>
           </div>
@@ -331,7 +331,7 @@
       </section>
 
       <!-- Tab 2: Whitelist -->
-      <section id="tab-whitelist" class="pane">
+      <section id="tab-whitelist" class="pane" role="tabpanel" aria-labelledby="nav-tab-whitelist">
         <div class="pane-header">
           <h1>Domain Whitelist</h1>
           <p class="subtitle">Domains where BrowseClean is completely inactive. Use this for trusted platforms, internal portals, or sites where popups are required.</p>
@@ -350,7 +350,7 @@
       </section>
 
       <!-- Tab 3: Custom Selectors -->
-      <section id="tab-custom-rules" class="pane">
+      <section id="tab-custom-rules" class="pane" role="tabpanel" aria-labelledby="nav-tab-custom-rules">
         <div class="pane-header">
           <h1>Custom CSS Selectors</h1>
           <p class="subtitle">Target and hide specific persistent layout annoyances that general heuristics do not catch.</p>
@@ -370,7 +370,7 @@
       </section>
 
       <!-- Tab 4: Backup & Reset -->
-      <section id="tab-backup" class="pane">
+      <section id="tab-backup" class="pane" role="tabpanel" aria-labelledby="nav-tab-backup">
         <div class="pane-header">
           <h1>Data Management</h1>
           <p class="subtitle">Backup configuration preferences or restore factory state.</p>
@@ -393,6 +393,15 @@
             <input type="file" id="importFileInput" accept=".json" style="display: none;">
             <button id="importBtn" class="btn btn-secondary">Import JSON</button>
           </div>
+
+          <div class="action-row">
+            <div>
+              <span class="action-title">Export Sanitized Support Bundle</span>
+              <p class="action-desc">Download redacted IT diagnostics (manifest version, policy hash, DNR rule IDs, WebRTC state, posture report, and audit chain integrity) with secrets and browsing logs stripped.</p>
+            </div>
+            <button id="exportSupportBundleBtn" class="btn btn-secondary">Download Support Bundle</button>
+          </div>
+          <div id="supportBundleAlertBox" class="audit-verify-alert" role="status" aria-live="polite" style="display: none;"></div>
 
           <div class="action-row danger">
             <div>
