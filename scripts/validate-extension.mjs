@@ -67,6 +67,30 @@ if (mainWorldScript) {
   check(mainWorldScript.run_at === 'document_start', 'main_world.js must run at document_start');
 }
 
+// 1b. Validate i18n locale catalog when _locales/ or default_locale is configured
+const localesDir = path.join(ROOT, '_locales');
+if (fs.existsSync(localesDir) || manifest.default_locale) {
+  check(typeof manifest.default_locale === 'string' && manifest.default_locale.length > 0, 'manifest.default_locale must be set when _locales/ is present');
+  if (manifest.default_locale) {
+    const messagesRel = `_locales/${manifest.default_locale}/messages.json`;
+    const messagesPath = path.join(ROOT, messagesRel);
+    check(fs.existsSync(messagesPath), `Missing default_locale catalog: ${messagesRel}`);
+    if (fs.existsSync(messagesPath)) {
+      const catalog = readJson(messagesRel);
+      const msgMatches = JSON.stringify(manifest).matchAll(/__MSG_([A-Za-z0-9_]+)__/g);
+      for (const m of msgMatches) {
+        const key = m[1];
+        check(catalog[key] && typeof catalog[key].message === 'string' && catalog[key].message.length > 0, `Missing _locales key "${key}" referenced in manifest.json`);
+      }
+    }
+  }
+}
+
+// 1c. Verify enterprise procurement & compliance documentation files
+for (const docFile of ['PRIVACY.md', 'PERMISSIONS.md', 'SECURITY.md', 'EULA.md']) {
+  check(fs.existsSync(path.join(ROOT, docFile)), `Missing enterprise compliance document: ${docFile}`);
+}
+
 // 2. Sync package.json version with manifest.json
 const pkg = readJson('package.json');
 check(pkg.version === manifest.version, `package.json version (${pkg.version}) must match manifest.json (${manifest.version})`);
