@@ -1,0 +1,30 @@
+{
+  "extName": {
+    "message": "BrowseClean — Enterprise Privacy & Web Declutterer",
+    "description": "Full extension name shown in Chrome Web Store and extension management."
+  },
+  "extShortName": {
+    "message": "BrowseClean",
+    "description": "Short extension name."
+  },
+  "extDesc": {
+    "message": "Zero-telemetry enterprise privacy, DLP, supply-chain DNR shield, and automated web declutter engine.",
+    "description": "Extension description for Chrome Web Store and chrome://extensions."
+  },
+  "cmdToggleZapper": {
+    "message": "Activate Element Zapper",
+    "description": "Keyboard shortcut description for triggering Element Zapper."
+  },
+  "popupSettingsAria": {
+    "message": "Open BrowseClean Settings",
+    "description": "Accessible label for settings button in popup."
+  },
+  "managedBannerText": {
+    "message": "Managed by Organization Policy",
+    "description": "Banner shown when chrome.storage.managed policies are enforced."
+  },
+  "supportBundleTitle": {
+    "message": "Export Sanitized Support Bundle",
+    "description": "IT helpdesk diagnostics bundle button title."
+  }
+}
