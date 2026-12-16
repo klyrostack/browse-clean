@@ -2014,4 +2014,133 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       .catch((err) => sendResponse({ error: err.message || 'Posture check failed' }));
     return true;
   }
+
+  if (message.action === 'generateSanitizedSupportBundle') {
+    resolveEffectiveSettings((settings, lockedKeys, isManaged) => {
+      chrome.storage.local.get(
+        ['auditLog', 'stats', 'lastPostureReport', 'postureStats', 'attestationPublicMeta', 'webAuthnCredential', 'pamPassphraseHash', 'siemPendingQueue'],
+        async (res) => {
+          try {
+            const manifest = (chrome.runtime && chrome.runtime.getManifest)
+              ? chrome.runtime.getManifest()
+              : { version: '1.2.0', minimum_chrome_version: '109' };
+
+            const sanitizedForHash = Object.assign({}, settings);
+            delete sanitizedForHash.siemAuthHeader;
+            const policyHash = await computeSha256(canonicalizeJson({
+              settings: sanitizedForHash,
+              lockedKeys: lockedKeys || [],
+              isManaged: !!isManaged
+            }));
+
+            const redactedSettings = Object.assign({}, settings);
+            redactedSettings.siemAuthHeader = redactedSettings.siemAuthHeader ? '[REDACTED]' : '';
+            if (redactedSettings.siemEndpoint) {
+              try {
+                const parsedEndpoint = new URL(redactedSettings.siemEndpoint);
+                redactedSettings.siemEndpoint = `${parsedEndpoint.origin}/[REDACTED_PATH]`;
+              } catch (e) {
+                redactedSettings.siemEndpoint = '[REDACTED_INVALID_URL]';
+              }
+            }
+            redactedSettings.dlpCustomPatterns = `[REDACTED: ${Array.isArray(settings.dlpCustomPatterns) ? settings.dlpCustomPatterns.length : 0} pattern(s)]`;
+            redactedSettings.whitelistedDomainsCount = Array.isArray(settings.whitelistedDomains) ? settings.whitelistedDomains.length : 0;
+            redactedSettings.blockedScriptDomainsCount = Array.isArray(settings.blockedScriptDomains) ? settings.blockedScriptDomains.length : 0;
+            redactedSettings.blockedNavigationDomainsCount = Array.isArray(settings.blockedNavigationDomains) ? settings.blockedNavigationDomains.length : 0;
+            redactedSettings.cspExemptDomainsCount = Array.isArray(settings.cspExemptDomains) ? settings.cspExemptDomains.length : 0;
+            redactedSettings.customSelectorsCount = Array.isArray(settings.customSelectors) ? settings.customSelectors.length : 0;
+            delete redactedSettings.whitelistedDomains;
+            delete redactedSettings.blockedScriptDomains;
+            delete redactedSettings.blockedNavigationDomains;
+            delete redactedSettings.cspExemptDomains;
+            delete redactedSettings.customSelectors;
+
+            const dnrInfo = await getDnrRulesAsync();
+            const expectedDnrIds = computeExpectedDnrRuleIds(settings);
+            const rtcState = await getWebRtcSocketStateAsync();
+            const auditLog = Array.isArray(res.auditLog) ? res.auditLog : [];
+            const auditVerification = await verifyAuditLogChain(auditLog);
+            const pendingQueue = Array.isArray(res.siemPendingQueue) ? res.siemPendingQueue : [];
+
+            sendResponse({
+              bundle: {
+                bundleVersion: '1.0',
+                generatedAt: new Date().toISOString(),
+                extension: {
+                  id: chrome.runtime.id || 'browseclean',
+                  version: manifest.version || '1.2.0',
+                  minimumChromeVersion: manifest.minimum_chrome_version || '109'
+                },
+                policy: {
+                  isManaged: !!isManaged,
+                  lockedKeys: lockedKeys || [],
+                  policyHash: policyHash,
+                  settings: redactedSettings
+                },
+                declarativeNetRequest: {
+                  supported: !!dnrInfo.supported,
+                  activeRuleCount: dnrInfo.rules.length,
+                  expectedRuleCount: expectedDnrIds.length,
+                  activeRuleIds: dnrInfo.rules.map((r) => r.id).sort((a, b) => a - b)
+                },
+                webRtc: {
+                  supported: rtcState.value !== 'unsupported',
+                  socketPolicy: rtcState.value,
+                  levelOfControl: rtcState.levelOfControl || 'unknown'
+                },
+                pam: {
+                  enabled: !!settings.webAuthnAdminLock,
+                  credentialEnrolled: !!res.webAuthnCredential,
+                  passphraseConfigured: !!res.pamPassphraseHash
+                },
+                siem: {
+                  forwardingEnabled: !!settings.siemForwarding,
+                  format: settings.siemFormat || 'ecs_json',
+                  batchSize: settings.siemBatchSize || 10,
+                  pendingQueueCount: pendingQueue.length,
+                  stats: siemStats
+                },
+                posture: {
+                  report: res.lastPostureReport || null,
+                  stats: res.postureStats || null
+                },
+                auditChainSummary: {
+                  totalBlocks: auditLog.length,
+                  valid: auditVerification.valid,
+                  chainLength: auditVerification.chainLength,
+                  rootHash: auditVerification.rootHash,
+                  reason: auditVerification.reason
+                },
+                attestationPublicMeta: res.attestationPublicMeta
+                  ? {
+                      keyId: res.attestationPublicMeta.keyId,
+                      createdAt: res.attestationPublicMeta.createdAt,
+                      fingerprintSha256: res.attestationPublicMeta.fingerprintSha256
+                    }
+                  : null,
+                stats: res.stats || { totalBlocked: 0, sitesCleaned: 0 },
+                redactionsApplied: [
+                  'siemAuthHeader',
+                  'siemEndpointPathAndQuery',
+                  'auditTrail',
+                  'dlpCustomPatterns',
+                  'whitelistedDomains',
+                  'blockedScriptDomains',
+                  'blockedNavigationDomains',
+                  'cspExemptDomains',
+                  'customSelectors',
+                  'pamPassphraseHash',
+                  'pamPassphraseSalt',
+                  'webAuthnCredential'
+                ]
+              }
+            });
+          } catch (err) {
+            sendResponse({ error: err.message || 'Failed to build sanitized support bundle' });
+          }
+        }
+      );
+    });
+    return true;
+  }
 });
