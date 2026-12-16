@@ -12,10 +12,10 @@
     <header class="header">
       <div class="brand">
         <span class="brand-title">BrowseClean</span>
-        <span class="brand-version">v1.1.0</span>
+        <span class="brand-version">v1.2.0</span>
       </div>
-      <button id="openOptionsBtn" class="icon-btn" title="Settings" aria-label="Settings">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <button id="openOptionsBtn" class="icon-btn" title="Settings" aria-label="Open BrowseClean Settings">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <circle cx="12" cy="12" r="3"></circle>
           <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
         </svg>
@@ -23,8 +23,8 @@
     </header>
 
     <!-- Enterprise Managed Policy Banner -->
-    <div id="enterpriseBanner" class="enterprise-banner" style="display: none;">
-      <span class="enterprise-dot"></span>
+    <div id="enterpriseBanner" class="enterprise-banner" role="status" aria-live="polite" style="display: none;">
+      <span class="enterprise-dot" aria-hidden="true"></span>
       <span class="enterprise-text">Managed by Organization Policy</span>
     </div>
 
@@ -35,7 +35,7 @@
         <span class="domain-status" id="domainStatus">Active</span>
       </div>
       <label class="switch" title="Toggle filtering on this domain">
-        <input type="checkbox" id="siteToggle" checked>
+        <input type="checkbox" id="siteToggle" aria-label="Toggle filtering on current domain" checked>
         <span class="slider"></span>
       </label>
     </div>
@@ -75,7 +75,7 @@
           <span class="filter-desc">Auto-rejects and collapses consent modals</span>
         </div>
         <label class="switch mini">
-          <input type="checkbox" id="toggleCookies" checked>
+          <input type="checkbox" id="toggleCookies" aria-label="Cookie Banners and CMPs" checked>
           <span class="slider"></span>
         </label>
       </div>
@@ -86,7 +86,7 @@
           <span class="filter-desc">Suppresses lead-capture dialogs</span>
         </div>
         <label class="switch mini">
-          <input type="checkbox" id="toggleNewsletters" checked>
+          <input type="checkbox" id="toggleNewsletters" aria-label="Newsletter and Promo Overlays" checked>
           <span class="slider"></span>
         </label>
       </div>
@@ -97,7 +97,7 @@
           <span class="filter-desc">Hides persistent customer chat bubbles</span>
         </div>
         <label class="switch mini">
-          <input type="checkbox" id="toggleChats" checked>
+          <input type="checkbox" id="toggleChats" aria-label="Chat and Support Widgets" checked>
           <span class="slider"></span>
         </label>
       </div>
@@ -108,7 +108,7 @@
           <span class="filter-desc">Removes CSS blur and height caps on articles</span>
         </div>
         <label class="switch mini">
-          <input type="checkbox" id="toggleUnblur" checked>
+          <input type="checkbox" id="toggleUnblur" aria-label="Unblur Soft Paywalls" checked>
           <span class="slider"></span>
         </label>
       </div>
@@ -119,7 +119,7 @@
           <span class="filter-desc">Neutralizes Admiral and disable-adblock modals</span>
         </div>
         <label class="switch mini">
-          <input type="checkbox" id="toggleAntiAdblock" checked>
+          <input type="checkbox" id="toggleAntiAdblock" aria-label="Anti-Adblock Walls" checked>
           <span class="slider"></span>
         </label>
       </div>
@@ -130,7 +130,7 @@
           <span class="filter-desc">Bypasses sign-in modals on Quora, Glassdoor, and Pinterest</span>
         </div>
         <label class="switch mini">
-          <input type="checkbox" id="toggleLoginWalls" checked>
+          <input type="checkbox" id="toggleLoginWalls" aria-label="Forced Login Walls" checked>
           <span class="slider"></span>
         </label>
       </div>
@@ -141,7 +141,7 @@
           <span class="filter-desc">Enables selection and stops clipboard hijacking</span>
         </div>
         <label class="switch mini">
-          <input type="checkbox" id="toggleCopy" checked>
+          <input type="checkbox" id="toggleCopy" aria-label="Unlock Copy and Right-Click" checked>
           <span class="slider"></span>
         </label>
       </div>
@@ -152,7 +152,7 @@
           <span class="filter-desc">Strips utm_ and tracking bloat on copy</span>
         </div>
         <label class="switch mini">
-          <input type="checkbox" id="toggleCleanUrls" checked>
+          <input type="checkbox" id="toggleCleanUrls" aria-label="Clean Tracking URLs" checked>
           <span class="slider"></span>
         </label>
       </div>
@@ -163,7 +163,7 @@
           <span class="filter-desc">Shrinks bloated sticky headers and un-sticks floating bars</span>
         </div>
         <label class="switch mini">
-          <input type="checkbox" id="toggleViewport" checked>
+          <input type="checkbox" id="toggleViewport" aria-label="Viewport Reclaim" checked>
           <span class="slider"></span>
         </label>
       </div>
@@ -174,7 +174,7 @@
           <span class="filter-desc">Neutralizes Hotjar, FullStory, and keystroke recorders</span>
         </div>
         <label class="switch mini">
-          <input type="checkbox" id="toggleSessionSpies" checked>
+          <input type="checkbox" id="toggleSessionSpies" aria-label="Session Replay Spies DLP" checked>
           <span class="slider"></span>
         </label>
       </div>
@@ -185,7 +185,7 @@
           <span class="filter-desc">Maintains local tamper-evident intervention logs</span>
         </div>
         <label class="switch mini">
-          <input type="checkbox" id="toggleAudit" checked>
+          <input type="checkbox" id="toggleAudit" aria-label="Audit Logging Compliance" checked>
           <span class="slider"></span>
         </label>
       </div>
@@ -196,7 +196,7 @@
           <span class="filter-desc">Shields sensitive inputs and isolates DOM prototypes</span>
         </div>
         <label class="switch mini">
-          <input type="checkbox" id="toggleAntiTamper" checked>
+          <input type="checkbox" id="toggleAntiTamper" aria-label="Anti-Tamper and Form DLP" checked>
           <span class="slider"></span>
         </label>
       </div>
@@ -207,7 +207,7 @@
           <span class="filter-desc">Blocks internal LAN and VPN bypass IP discovery</span>
         </div>
         <label class="switch mini">
-          <input type="checkbox" id="toggleWebRtc" checked>
+          <input type="checkbox" id="toggleWebRtc" aria-label="WebRTC IP Leak Shield" checked>
           <span class="slider"></span>
         </label>
       </div>
@@ -218,7 +218,7 @@
           <span class="filter-desc">Blocks Punycode and homoglyph domain impersonation</span>
         </div>
         <label class="switch mini">
-          <input type="checkbox" id="togglePhishing" checked>
+          <input type="checkbox" id="togglePhishing" aria-label="Phishing and Spoof Guard" checked>
           <span class="slider"></span>
         </label>
       </div>
@@ -229,7 +229,7 @@
           <span class="filter-desc">Scrubs zero-width tracking watermarks and protects credentials</span>
         </div>
         <label class="switch mini">
-          <input type="checkbox" id="toggleClipboardDlp" checked>
+          <input type="checkbox" id="toggleClipboardDlp" aria-label="Clipboard DLP and Sanitizer" checked>
           <span class="slider"></span>
         </label>
       </div>
@@ -240,7 +240,7 @@
           <span class="filter-desc">Inspects pastes, form posts, and file uploads for secrets &amp; PII</span>
         </div>
         <label class="switch mini">
-          <input type="checkbox" id="toggleUploadPasteDlp" checked>
+          <input type="checkbox" id="toggleUploadPasteDlp" aria-label="Upload and Paste DLP Guard" checked>
           <span class="slider"></span>
         </label>
       </div>
@@ -251,7 +251,7 @@
           <span class="filter-desc">Blocks session harvesters & cryptominers at socket layer</span>
         </div>
         <label class="switch mini">
-          <input type="checkbox" id="toggleDeclarativeSupplyChain" checked>
+          <input type="checkbox" id="toggleDeclarativeSupplyChain" aria-label="Declarative Supply-Chain" checked>
           <span class="slider"></span>
         </label>
       </div>
@@ -262,7 +262,7 @@
           <span class="filter-desc">Enforces declarative object-src & base-uri headers</span>
         </div>
         <label class="switch mini">
-          <input type="checkbox" id="toggleCspHardening" checked>
+          <input type="checkbox" id="toggleCspHardening" aria-label="Dynamic CSP Hardening" checked>
           <span class="slider"></span>
         </label>
       </div>
@@ -273,7 +273,7 @@
           <span class="filter-desc">Strips cross-origin Referer &amp; tracking headers at socket layer</span>
         </div>
         <label class="switch mini">
-          <input type="checkbox" id="toggleHeaderSanitization" checked>
+          <input type="checkbox" id="toggleHeaderSanitization" aria-label="Cross-Site Header Shield" checked>
           <span class="slider"></span>
         </label>
       </div>
@@ -284,7 +284,7 @@
           <span class="filter-desc">Removes modal-induced document overflow locks</span>
         </div>
         <label class="switch mini">
-          <input type="checkbox" id="toggleScroll" checked>
+          <input type="checkbox" id="toggleScroll" aria-label="Scroll Lock Recovery" checked>
           <span class="slider"></span>
         </label>
       </div>
@@ -295,7 +295,7 @@
           <span class="filter-desc">Prevents background video auto-playback</span>
         </div>
         <label class="switch mini">
-          <input type="checkbox" id="toggleAutoplay" checked>
+          <input type="checkbox" id="toggleAutoplay" aria-label="Autoplay Videos" checked>
           <span class="slider"></span>
         </label>
       </div>
@@ -306,7 +306,7 @@
           <span class="filter-desc">Suppresses on-screen feedback prompts</span>
         </div>
         <label class="switch mini">
-          <input type="checkbox" id="toggleSurveys" checked>
+          <input type="checkbox" id="toggleSurveys" aria-label="Surveys and Feedback" checked>
           <span class="slider"></span>
         </label>
       </div>
@@ -317,7 +317,7 @@
           <span class="filter-desc">Suppresses intrusive web-push opt-in dialogs</span>
         </div>
         <label class="switch mini">
-          <input type="checkbox" id="toggleNotifications" checked>
+          <input type="checkbox" id="toggleNotifications" aria-label="Push Notification Prompts" checked>
           <span class="slider"></span>
         </label>
       </div>
