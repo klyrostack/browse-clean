@@ -3,17 +3,46 @@
  */
 
 document.addEventListener('DOMContentLoaded', () => {
-  // Navigation
-  const navLinks = document.querySelectorAll('.nav-link');
+  // Navigation & Accessible Tab Keyboard Controls
+  const navLinks = Array.from(document.querySelectorAll('.nav-link'));
   const panes = document.querySelectorAll('.pane');
 
-  navLinks.forEach(link => {
-    link.addEventListener('click', () => {
-      const target = link.dataset.tab;
-      navLinks.forEach(l => l.classList.remove('active'));
-      panes.forEach(p => p.classList.remove('active'));
-      link.classList.add('active');
-      document.getElementById(`tab-${target}`).classList.add('active');
+  function activateTab(link) {
+    const target = link.dataset.tab;
+    navLinks.forEach((l) => {
+      l.classList.remove('active');
+      l.setAttribute('aria-selected', 'false');
+    });
+    panes.forEach((p) => p.classList.remove('active'));
+    link.classList.add('active');
+    link.setAttribute('aria-selected', 'true');
+    const panel = document.getElementById(`tab-${target}`);
+    if (panel) panel.classList.add('active');
+  }
+
+  navLinks.forEach((link, idx) => {
+    link.addEventListener('click', () => activateTab(link));
+    link.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        const next = navLinks[(idx + 1) % navLinks.length];
+        activateTab(next);
+        next.focus();
+      } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+        e.preventDefault();
+        const prev = navLinks[(idx - 1 + navLinks.length) % navLinks.length];
+        activateTab(prev);
+        prev.focus();
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        activateTab(navLinks[0]);
+        navLinks[0].focus();
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        const last = navLinks[navLinks.length - 1];
+        activateTab(last);
+        last.focus();
+      }
     });
   });
 
@@ -223,6 +252,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const exportBtn = document.getElementById('exportBtn');
   const importBtn = document.getElementById('importBtn');
   const importFileInput = document.getElementById('importFileInput');
+  const exportSupportBundleBtn = document.getElementById('exportSupportBundleBtn');
+  const supportBundleAlertBox = document.getElementById('supportBundleAlertBox');
   const resetBtn = document.getElementById('resetBtn');
 
   let currentSettings = {
@@ -1021,6 +1052,41 @@ document.addEventListener('DOMContentLoaded', () => {
     };
     reader.readAsText(file);
   });
+
+  // Export Sanitized Support Bundle (zero secrets or browsing logs)
+  if (exportSupportBundleBtn) {
+    exportSupportBundleBtn.addEventListener('click', () => {
+      exportSupportBundleBtn.disabled = true;
+      exportSupportBundleBtn.textContent = 'Generating Bundle...';
+      chrome.runtime.sendMessage({ action: 'generateSanitizedSupportBundle' }, (res) => {
+        exportSupportBundleBtn.disabled = false;
+        exportSupportBundleBtn.textContent = 'Download Support Bundle';
+        if (!res || !res.bundle) {
+          if (supportBundleAlertBox) {
+            supportBundleAlertBox.style.display = 'block';
+            supportBundleAlertBox.className = 'audit-verify-alert danger';
+            renderStructuredAlert(supportBundleAlertBox, [
+              { parts: [{ strong: 'Support Bundle Error:' }, ` ${(res && res.error) || 'Failed to build diagnostics bundle.'}`] }
+            ]);
+          }
+          return;
+        }
+        const extId = (res.bundle.extension && res.bundle.extension.id) ? res.bundle.extension.id : 'browseclean';
+        triggerTextDownload(
+          `browseclean-support-bundle-${extId}.json`,
+          JSON.stringify(res.bundle, null, 2),
+          'application/json;charset=utf-8'
+        );
+        if (supportBundleAlertBox) {
+          supportBundleAlertBox.style.display = 'block';
+          supportBundleAlertBox.className = 'audit-verify-alert success';
+          renderStructuredAlert(supportBundleAlertBox, [
+            { parts: [{ strong: 'Sanitized Support Bundle Exported:' }, ` Redacted ${(res.bundle.redactionsApplied || []).length} sensitive fields (tokens, regex patterns, and browsing audit trail omitted).`] }
+          ]);
+        }
+      });
+    });
+  }
 
   // Reset
   resetBtn.addEventListener('click', async () => {
