@@ -21,6 +21,7 @@ export const RUNTIME_FILES = [
   'popup.css',
   'popup.js',
   'LICENSE',
+  '_locales/en/messages.json',
   'icons/icon16.png',
   'icons/icon32.png',
   'icons/icon48.png',
