@@ -128,6 +128,17 @@ document.addEventListener('DOMContentLoaded', () => {
   const downloadLinuxPolicyJsonBtn = document.getElementById('downloadLinuxPolicyJsonBtn');
   const downloadUpdateXmlBtn = document.getElementById('downloadUpdateXmlBtn');
 
+  const fleetSyncStatusVal = document.getElementById('fleetSyncStatusVal');
+  const fleetSyncHashVal = document.getElementById('fleetSyncHashVal');
+  const fleetSyncKeyIdVal = document.getElementById('fleetSyncKeyIdVal');
+  const optFleetPolicySync = document.getElementById('opt-fleet-policy-sync');
+  const optFleetPolicyUrl = document.getElementById('opt-fleet-policy-url');
+  const optFleetPolicyInterval = document.getElementById('opt-fleet-policy-interval');
+  const optFleetPolicyJwk = document.getElementById('opt-fleet-policy-jwk');
+  const saveFleetPolicyConfigBtn = document.getElementById('saveFleetPolicyConfigBtn');
+  const syncFleetPolicyNowBtn = document.getElementById('syncFleetPolicyNowBtn');
+  const fleetPolicySyncAlertBox = document.getElementById('fleetPolicySyncAlertBox');
+
   const optDeclarativeSupplyChain = document.getElementById('opt-declarative-supply-chain');
   const optCspHardening = document.getElementById('opt-csp-hardening');
   const optCspMode = document.getElementById('opt-csp-mode');
@@ -204,6 +215,7 @@ document.addEventListener('DOMContentLoaded', () => {
     postureMonitoring: optPostureMonitoring,
     autoHealDrift: optAutoHealDrift,
     streamPostureToSiem: optStreamPostureSiem,
+    fleetPolicySync: optFleetPolicySync,
     restoreScroll: optScroll,
     stopAutoplay: optAutoplay,
     blockSurveys: optSurveys,
@@ -223,6 +235,7 @@ document.addEventListener('DOMContentLoaded', () => {
     'stripCrossSiteHeaders',
     'postureMonitoring',
     'autoHealDrift',
+    'fleetPolicySync',
     'webAuthnAdminLock'
   ]);
 
@@ -237,6 +250,7 @@ document.addEventListener('DOMContentLoaded', () => {
     'postureMonitoring', 'postureHeartbeatMinutes', 'autoHealDrift', 'streamPostureToSiem',
     'webAuthnAdminLock', 'declarativeSupplyChain', 'dynamicCspHardening', 'cspMode',
     'stripCrossSiteHeaders', 'referrerSanitizeMode',
+    'fleetPolicySync', 'fleetPolicyUrl', 'fleetPolicyPublicKeyJwk', 'fleetPolicySyncMinutes',
     'blockedScriptDomains', 'blockedNavigationDomains', 'cspExemptDomains'
   ];
 
@@ -295,6 +309,10 @@ document.addEventListener('DOMContentLoaded', () => {
     cspMode: 'standard',
     stripCrossSiteHeaders: true,
     referrerSanitizeMode: 'cross_origin_strip',
+    fleetPolicySync: false,
+    fleetPolicyUrl: '',
+    fleetPolicyPublicKeyJwk: '',
+    fleetPolicySyncMinutes: 15,
     blockedScriptDomains: [],
     blockedNavigationDomains: [],
     cspExemptDomains: [],
@@ -405,9 +423,23 @@ document.addEventListener('DOMContentLoaded', () => {
         }
       }
 
+      if (optFleetPolicyUrl) {
+        optFleetPolicyUrl.value = currentSettings.fleetPolicyUrl || '';
+        if (lockedKeys.includes('fleetPolicyUrl')) optFleetPolicyUrl.disabled = true;
+      }
+      if (optFleetPolicyInterval) {
+        optFleetPolicyInterval.value = String(currentSettings.fleetPolicySyncMinutes || 15);
+        if (lockedKeys.includes('fleetPolicySyncMinutes')) optFleetPolicyInterval.disabled = true;
+      }
+      if (optFleetPolicyJwk) {
+        optFleetPolicyJwk.value = currentSettings.fleetPolicyPublicKeyJwk || '';
+        if (lockedKeys.includes('fleetPolicyPublicKeyJwk')) optFleetPolicyJwk.disabled = true;
+      }
+
       updatePamStatus();
       loadDeclarativeDiagnostics();
       loadPostureDiagnostics();
+      loadFleetSyncDiagnostics();
     });
   }
 
@@ -448,6 +480,8 @@ document.addEventListener('DOMContentLoaded', () => {
         setTimeout(loadDeclarativeDiagnostics, 150);
       } else if (key === 'postureMonitoring' || key === 'autoHealDrift' || key === 'streamPostureToSiem') {
         setTimeout(loadPostureDiagnostics, 150);
+      } else if (key === 'fleetPolicySync') {
+        setTimeout(loadFleetSyncDiagnostics, 150);
       }
     });
   });
@@ -457,6 +491,14 @@ document.addEventListener('DOMContentLoaded', () => {
       currentSettings.postureHeartbeatMinutes = parseInt(optPostureInterval.value, 10) || 15;
       saveSettings();
       setTimeout(loadPostureDiagnostics, 150);
+    });
+  }
+
+  if (optFleetPolicyInterval) {
+    optFleetPolicyInterval.addEventListener('change', () => {
+      currentSettings.fleetPolicySyncMinutes = parseInt(optFleetPolicyInterval.value, 10) || 15;
+      saveSettings();
+      setTimeout(loadFleetSyncDiagnostics, 150);
     });
   }
 
@@ -1395,9 +1437,9 @@ document.addEventListener('DOMContentLoaded', () => {
           : arrayFallbacks[k];
       } else if (Object.prototype.hasOwnProperty.call(enumDefaults, k)) {
         policyPayload[k] = currentSettings[k] || enumDefaults[k];
-      } else if (k === 'siemBatchSize' || k === 'postureHeartbeatMinutes') {
-        policyPayload[k] = parseInt(currentSettings[k], 10) || (k === 'postureHeartbeatMinutes' ? 15 : 10);
-      } else if (['siemEndpoint', 'siemAuthHeader'].includes(k)) {
+      } else if (k === 'siemBatchSize' || k === 'postureHeartbeatMinutes' || k === 'fleetPolicySyncMinutes') {
+        policyPayload[k] = parseInt(currentSettings[k], 10) || (k === 'siemBatchSize' ? 10 : 15);
+      } else if (['siemEndpoint', 'siemAuthHeader', 'fleetPolicyUrl', 'fleetPolicyPublicKeyJwk'].includes(k)) {
         policyPayload[k] = currentSettings[k] || '';
       } else {
         policyPayload[k] = currentSettings[k] !== undefined ? Boolean(currentSettings[k]) : true;
@@ -1868,6 +1910,168 @@ document.addEventListener('DOMContentLoaded', () => {
           });
         }
         renderStructuredAlert(postureResultBox, rows);
+      });
+    });
+  }
+
+  function validatePinnedJwkInput(rawText) {
+    const trimmed = String(rawText || '').trim();
+    if (!trimmed) {
+      return { valid: false, reason: 'Paste an ECDSA P-256 public key JWK before enabling or syncing signed fleet policies.' };
+    }
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (!parsed || parsed.kty !== 'EC' || parsed.crv !== 'P-256' || typeof parsed.x !== 'string' || typeof parsed.y !== 'string' || !parsed.x || !parsed.y) {
+        return { valid: false, reason: 'JWK must contain kty="EC", crv="P-256", x, and y coordinates.' };
+      }
+      return { valid: true, jwkString: JSON.stringify({ crv: 'P-256', kty: 'EC', x: parsed.x, y: parsed.y }) };
+    } catch (e) {
+      return { valid: false, reason: 'Invalid JSON syntax in Pinned ECDSA P-256 Public Key JWK.' };
+    }
+  }
+
+  function showFleetPolicyAlert(rows, type) {
+    if (!fleetPolicySyncAlertBox) return;
+    fleetPolicySyncAlertBox.style.display = 'block';
+    fleetPolicySyncAlertBox.className = `audit-verify-alert ${type || 'info'}`;
+    renderStructuredAlert(fleetPolicySyncAlertBox, rows);
+  }
+
+  function loadFleetSyncDiagnostics() {
+    chrome.runtime.sendMessage({ action: 'getFleetSyncDiagnostics' }, (res) => {
+      if (!res) return;
+      const st = res.state || {};
+      if (fleetSyncStatusVal) {
+        const statusText = st.lastStatus === 'verified'
+          ? 'Verified'
+          : (st.lastStatus === 'rejected' ? 'Rejected' : (st.lastStatus === 'error' ? 'Sync Error' : 'Not Synced'));
+        fleetSyncStatusVal.textContent = statusText;
+        fleetSyncStatusVal.style.color = st.lastStatus === 'verified'
+          ? '#34D399'
+          : ((st.lastStatus === 'rejected' || st.lastStatus === 'error') ? '#F87171' : '#71717A');
+      }
+      if (fleetSyncHashVal) {
+        const hash = st.lastPolicyHash || '';
+        fleetSyncHashVal.textContent = hash ? `${hash.slice(0, 12)}...` : 'None';
+        fleetSyncHashVal.title = hash || 'No signed fleet policy applied';
+      }
+      if (fleetSyncKeyIdVal) {
+        fleetSyncKeyIdVal.textContent = st.lastKeyId || (res.hasPinnedKey ? 'Pinned' : 'Unpinned');
+      }
+    });
+  }
+
+  if (saveFleetPolicyConfigBtn) {
+    saveFleetPolicyConfigBtn.addEventListener('click', async () => {
+      const urlVal = optFleetPolicyUrl ? optFleetPolicyUrl.value.trim() : '';
+      const jwkVal = optFleetPolicyJwk ? optFleetPolicyJwk.value.trim() : '';
+
+      if (urlVal) {
+        const urlCheck = isValidSiemEndpoint(urlVal);
+        if (!urlCheck.valid) {
+          showFleetPolicyAlert([{ parts: [{ strong: 'Invalid Policy Feed URL:' }, ` ${urlCheck.reason}`] }], 'danger');
+          return;
+        }
+      }
+      let normalizedJwk = '';
+      if (jwkVal) {
+        const jwkCheck = validatePinnedJwkInput(jwkVal);
+        if (!jwkCheck.valid) {
+          showFleetPolicyAlert([{ parts: [{ strong: 'Invalid Pinned Key:' }, ` ${jwkCheck.reason}`] }], 'danger');
+          return;
+        }
+        normalizedJwk = jwkCheck.jwkString;
+      }
+
+      const authorized = await verifyAdminStepUp();
+      if (!authorized) return;
+
+      currentSettings.fleetPolicySync = optFleetPolicySync ? !!optFleetPolicySync.checked : currentSettings.fleetPolicySync;
+      currentSettings.fleetPolicyUrl = urlVal;
+      currentSettings.fleetPolicyPublicKeyJwk = normalizedJwk;
+      currentSettings.fleetPolicySyncMinutes = optFleetPolicyInterval ? (parseInt(optFleetPolicyInterval.value, 10) || 15) : 15;
+      if (optFleetPolicyJwk && normalizedJwk) {
+        optFleetPolicyJwk.value = normalizedJwk;
+      }
+      saveSettings();
+      loadFleetSyncDiagnostics();
+      showFleetPolicyAlert([
+        { parts: [{ strong: 'Fleet Policy Sync Configuration Saved:' }, urlVal ? ` Endpoint set to ${urlVal}.` : ' Saved locally.'] }
+      ], 'success');
+    });
+  }
+
+  if (syncFleetPolicyNowBtn) {
+    syncFleetPolicyNowBtn.addEventListener('click', async () => {
+      const urlVal = optFleetPolicyUrl ? optFleetPolicyUrl.value.trim() : '';
+      const jwkVal = optFleetPolicyJwk ? optFleetPolicyJwk.value.trim() : '';
+      const urlCheck = isValidSiemEndpoint(urlVal);
+      if (!urlVal || !urlCheck.valid) {
+        showFleetPolicyAlert([
+          { parts: [{ strong: 'Invalid Policy Feed URL:' }, ` ${urlVal ? urlCheck.reason : 'Enter an HTTPS fleet policy endpoint URL before syncing.'}`] }
+        ], 'danger');
+        return;
+      }
+      const jwkCheck = validatePinnedJwkInput(jwkVal);
+      if (!jwkCheck.valid) {
+        showFleetPolicyAlert([
+          { parts: [{ strong: 'Invalid Pinned ECDSA Key:' }, ` ${jwkCheck.reason}`] }
+        ], 'danger');
+        return;
+      }
+
+      const authorized = await verifyAdminStepUp();
+      if (!authorized) return;
+
+      syncFleetPolicyNowBtn.disabled = true;
+      syncFleetPolicyNowBtn.textContent = 'Verifying Signature...';
+      showFleetPolicyAlert([{ parts: ['Pulling signed policy envelope and verifying ECDSA P-256 signature against pinned JWK...'] }], 'info');
+
+      chrome.runtime.sendMessage({
+        action: 'syncFleetPolicyNow',
+        url: urlVal,
+        pinnedJwk: jwkCheck.jwkString,
+        persistConfig: true
+      }, (res) => {
+        syncFleetPolicyNowBtn.disabled = false;
+        syncFleetPolicyNowBtn.textContent = 'Sync & Verify Now';
+        if (res && res.success && res.snapshot) {
+          const snap = res.snapshot;
+          if (optFleetPolicySync) optFleetPolicySync.checked = true;
+          if (optFleetPolicyJwk) optFleetPolicyJwk.value = jwkCheck.jwkString;
+          loadSettings();
+          loadFleetSyncDiagnostics();
+          loadDeclarativeDiagnostics();
+          loadAuditMetrics();
+          showFleetPolicyAlert([
+            {
+              parts: [
+                { strong: 'Signed Fleet Policy Verified & Applied:' },
+                ` Key ID ${snap.keyId} | Hash `,
+                { code: `${(snap.policyHash || '').slice(0, 16)}...` }
+              ]
+            },
+            {
+              small: true,
+              parts: [
+                'Keys Enforced: ', { strong: String((snap.appliedKeys || []).length) },
+                ' | Signed At: ', { strong: snap.signedAt || '' },
+                snap.note ? ` | Note: ${snap.note}` : ''
+              ]
+            }
+          ], 'success');
+        } else {
+          loadFleetSyncDiagnostics();
+          loadAuditMetrics();
+          showFleetPolicyAlert([
+            {
+              parts: [
+                { strong: 'Fleet Policy Verification Failed:' },
+                ` ${(res && res.error) || 'Remote policy rejected or unreachable.'}`
+              ]
+            }
+          ], 'danger');
+        }
       });
     });
   }
@@ -2863,5 +3067,6 @@ document.addEventListener('DOMContentLoaded', () => {
   loadSiemDiagnostics();
   loadPostureDiagnostics();
   loadDeclarativeDiagnostics();
+  loadFleetSyncDiagnostics();
   updatePamStatus();
 });
