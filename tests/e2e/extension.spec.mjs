@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createFleetConsoleServer } from '../../fleet-console/server.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -150,5 +151,31 @@ test.describe('BrowseClean MV3 Extension E2E', () => {
     await page.locator('#auditDnrBtn').click();
     await expect(page.locator('#dnrAuditResultBox')).toContainText('Declarative Net Request Engine Verified');
     await page.close();
+  });
+
+  test('Options UI pulls and cryptographically verifies ECDSA P-256 signed policy from live Fleet Console', async () => {
+    const fleetApp = createFleetConsoleServer();
+    const addr = await fleetApp.listen(0, '127.0.0.1');
+    const fleetBaseUrl = `http://127.0.0.1:${addr.port}`;
+    const page = await context.newPage();
+
+    try {
+      const pkRes = await fetch(`${fleetBaseUrl}/api/v1/policy/public-key`);
+      const pkInfo = await pkRes.json();
+
+      await page.goto(`chrome-extension://${extensionId}/options.html`, { waitUntil: 'domcontentloaded' });
+      await page.locator('.nav-link[data-tab="backup"]').click();
+
+      await expect(page.locator('#syncFleetPolicyNowBtn')).toBeVisible();
+      await page.locator('#opt-fleet-policy-url').fill(`${fleetBaseUrl}/api/v1/policy`);
+      await page.locator('#opt-fleet-policy-jwk').fill(JSON.stringify(pkInfo.publicKeyJwk));
+      await page.locator('#syncFleetPolicyNowBtn').click();
+
+      await expect(page.locator('#fleetPolicySyncAlertBox')).toContainText('Signed Fleet Policy Verified & Applied:');
+      await expect(page.locator('#fleetSyncStatusVal')).toContainText('Verified');
+    } finally {
+      await page.close();
+      await fleetApp.close();
+    }
   });
 });
