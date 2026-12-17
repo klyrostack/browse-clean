@@ -87,12 +87,21 @@ export function createFleetConsoleServer(options = {}) {
   const kp = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const publicKeyJwk = kp.publicKey.export({ format: 'jwk' });
   const spkiDer = kp.publicKey.export({ type: 'spki', format: 'der' });
-  const keyId = crypto.createHash('sha256').update(spkiDer).digest('hex').slice(0, 16);
+  const spkiFingerprint = crypto.createHash('sha256').update(spkiDer).digest('hex');
+  const keyId = spkiFingerprint.slice(0, 16);
+  const publicKeyInfo = {
+    algorithm: 'ECDSA-P256-SHA256',
+    keyId,
+    spkiFingerprint,
+    publicKeyJwk
+  };
 
   const state = {
     endpoints: new Map(),
     alerts: [],
-    signedPolicy: null
+    signedPolicy: null,
+    policyRevision: 0,
+    policyHistory: []
   };
 
   if (dataFile && fs.existsSync(dataFile)) {
@@ -105,6 +114,8 @@ export function createFleetConsoleServer(options = {}) {
       }
       if (Array.isArray(loaded.alerts)) state.alerts = loaded.alerts.slice(0, MAX_ALERT_FEED);
       if (loaded.signedPolicy) state.signedPolicy = loaded.signedPolicy;
+      if (typeof loaded.policyRevision === 'number') state.policyRevision = loaded.policyRevision;
+      if (Array.isArray(loaded.policyHistory)) state.policyHistory = loaded.policyHistory.slice(0, 20);
     } catch {}
   }
 
@@ -118,7 +129,9 @@ export function createFleetConsoleServer(options = {}) {
           {
             endpoints: Array.from(state.endpoints.values()),
             alerts: state.alerts,
-            signedPolicy: state.signedPolicy
+            signedPolicy: state.signedPolicy,
+            policyRevision: state.policyRevision,
+            policyHistory: state.policyHistory
           },
           null,
           2
@@ -129,10 +142,12 @@ export function createFleetConsoleServer(options = {}) {
   }
 
   function signPolicySnapshot(policyObject, note = '') {
+    const revision = ++state.policyRevision;
     const signedAt = new Date().toISOString();
     const policyHash = crypto.createHash('sha256').update(canonicalizeJson(policyObject)).digest('hex');
     const unsigned = {
       schemaVersion: 'browseclean-fleet-policy-v1',
+      revision,
       signedAt,
       policyHash,
       note: String(note || ''),
@@ -143,7 +158,7 @@ export function createFleetConsoleServer(options = {}) {
       key: kp.privateKey,
       dsaEncoding: 'ieee-p1363'
     });
-    return {
+    const signedEnvelope = {
       ...unsigned,
       attestation: {
         algorithm: 'ECDSA-P256-SHA256',
@@ -152,6 +167,17 @@ export function createFleetConsoleServer(options = {}) {
         signature: sigRaw.toString('base64')
       }
     };
+    state.policyHistory.unshift({
+      revision,
+      signedAt,
+      policyHash,
+      note: unsigned.note,
+      keyId
+    });
+    if (state.policyHistory.length > 20) {
+      state.policyHistory.length = 20;
+    }
+    return signedEnvelope;
   }
 
   // Seed default baseline policy if none loaded
@@ -308,8 +334,15 @@ export function createFleetConsoleServer(options = {}) {
         },
         endpoints,
         recentAlerts: state.alerts.slice(0, 100),
-        signedPolicy: state.signedPolicy
+        signedPolicy: state.signedPolicy,
+        publicKeyInfo,
+        policyHistory: state.policyHistory
       });
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/v1/policy/public-key') {
+      sendJson(res, 200, publicKeyInfo);
       return;
     }
 
