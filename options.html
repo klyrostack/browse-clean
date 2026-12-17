@@ -838,6 +838,81 @@
         </div>
 
         <div class="pane-header" style="margin-top: 36px;">
+          <h1>Zero-Trust Signed Fleet Policy Sync &amp; ECDSA Pinning</h1>
+          <p class="subtitle">Cryptographically pull and verify ECDSA P-256 signed baseline policies from your Central Fleet Console using fail-closed public key pinning.</p>
+        </div>
+
+        <div class="card">
+          <div class="audit-status-grid">
+            <div class="audit-stat-box">
+              <span class="audit-stat-val" id="fleetSyncStatusVal" style="color: #71717A;">Not Synced</span>
+              <span class="audit-stat-lbl">Policy Pull Status</span>
+            </div>
+            <div class="audit-stat-box">
+              <span class="audit-stat-val mono" id="fleetSyncHashVal">None</span>
+              <span class="audit-stat-lbl">Applied Policy Hash</span>
+            </div>
+            <div class="audit-stat-box">
+              <span class="audit-stat-val mono" id="fleetSyncKeyIdVal">Unpinned</span>
+              <span class="audit-stat-lbl">Trusted Key ID</span>
+            </div>
+          </div>
+
+          <div class="row">
+            <div class="row-meta">
+              <span class="row-title">Enable Signed Fleet Policy Pull</span>
+              <span class="row-desc">Periodically pulls signed baseline configurations via chrome.alarms and rejects unsigned, spoofed, or stale snapshots.</span>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="opt-fleet-policy-sync">
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="row" style="flex-direction: column; align-items: stretch; gap: 10px;">
+            <div class="row-meta">
+              <span class="row-title">Signed Policy Feed Endpoint URL (HTTPS)</span>
+              <span class="row-desc">HTTPS endpoint returning a verified <code>browseclean-fleet-policy-v1</code> JSON envelope (e.g. <code>https://fleet.corp.internal:8443/api/v1/policy</code>).</span>
+            </div>
+            <input type="text" id="opt-fleet-policy-url" placeholder="https://fleet.corp.internal:8443/api/v1/policy" style="background: #18181b; color: #e4e4e7; border: 1px solid var(--border-subtle); border-radius: 4px; padding: 8px 10px; font-size: 12px; font-family: ui-monospace, monospace;">
+          </div>
+
+          <div class="row" style="display: flex; justify-content: space-between; align-items: center;">
+            <div class="row-meta">
+              <span class="row-title">Policy Sync Poll Interval</span>
+              <span class="row-desc">Background polling frequency for fetching and verifying updated signed snapshots.</span>
+            </div>
+            <select id="opt-fleet-policy-interval" class="select-input" style="background: #18181b; color: #e4e4e7; border: 1px solid var(--border-subtle); border-radius: 4px; padding: 4px 8px; font-size: 12px;">
+              <option value="1">Every 1 Minute</option>
+              <option value="5">Every 5 Minutes</option>
+              <option value="15" selected>Every 15 Minutes (Recommended)</option>
+              <option value="30">Every 30 Minutes</option>
+              <option value="60">Every 60 Minutes</option>
+            </select>
+          </div>
+
+          <div class="row" style="flex-direction: column; align-items: stretch; gap: 10px;">
+            <div class="row-meta">
+              <span class="row-title">Pinned ECDSA P-256 Public Key (JWK)</span>
+              <span class="row-desc">Paste the root public key JWK copied from your Fleet Console. Remote payloads signed by any other key fail closed.</span>
+            </div>
+            <textarea id="opt-fleet-policy-jwk" rows="3" placeholder='{"kty":"EC","crv":"P-256","x":"...","y":"..."}' style="background: #18181b; color: #e4e4e7; border: 1px solid var(--border-subtle); border-radius: 4px; padding: 8px 10px; font-size: 12px; font-family: ui-monospace, monospace; resize: vertical;"></textarea>
+          </div>
+
+          <div class="action-row">
+            <div>
+              <span class="action-title">Save Pin &amp; Pull Signed Fleet Policy</span>
+              <p class="action-desc">Persists the feed URL and pinned JWK (PAM-guarded if enabled) and performs an immediate cryptographic verification sync.</p>
+            </div>
+            <div style="display: flex; gap: 8px;">
+              <button id="saveFleetPolicyConfigBtn" class="btn btn-secondary">Save Sync Config</button>
+              <button id="syncFleetPolicyNowBtn" class="btn btn-primary">Sync &amp; Verify Now</button>
+            </div>
+          </div>
+          <div id="fleetPolicySyncAlertBox" class="audit-verify-alert" role="status" aria-live="polite" style="display: none;"></div>
+        </div>
+
+        <div class="pane-header" style="margin-top: 36px;">
           <h1>Pre-Paint Execution & Performance Engine</h1>
           <p class="subtitle">Zero-FOUC declarative stylesheet injection, CSS layout containment isolation, and sub-millisecond document_start execution pipeline.</p>
         </div>
