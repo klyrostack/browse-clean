@@ -42,6 +42,10 @@ const DEFAULT_SETTINGS = {
   cspMode: 'standard',
   stripCrossSiteHeaders: true,
   referrerSanitizeMode: 'cross_origin_strip',
+  fleetPolicySync: false,
+  fleetPolicyUrl: '',
+  fleetPolicyPublicKeyJwk: '',
+  fleetPolicySyncMinutes: 15,
   blockedScriptDomains: [],
   blockedNavigationDomains: [],
   cspExemptDomains: [],
@@ -73,6 +77,7 @@ chrome.runtime.onInstalled.addListener(() => {
   enforceWebRtcPolicy();
   enforceDeclarativeRules();
   syncPostureAlarm();
+  syncFleetPolicyAlarm();
 });
 
 // Shortcut commands listener (e.g. Alt+Z for Element Zapper)
@@ -86,48 +91,125 @@ chrome.commands.onCommand.addListener((command) => {
   }
 });
 
-// Resolve effective settings taking Chrome Enterprise Managed Policy into account
+// Resolve effective settings taking Chrome Enterprise Managed Policy and signed Fleet Policy into account
+const FLEET_POLICY_ALLOWED_KEYS = [
+  'blockCookies', 'blockNewsletters', 'blockChats', 'restoreScroll',
+  'stopAutoplay', 'blockNotifications', 'blockSurveys', 'unblurContent',
+  'unlockCopy', 'cleanUrls', 'blockAntiAdblock', 'blockLoginWalls',
+  'reclaimViewport', 'blockSessionSpies', 'auditLogging', 'antiTamperDlp',
+  'blockWebRtcLeak', 'webRtcPolicyMode', 'blockPhishingSpoofs', 'clipboardDlp',
+  'uploadPasteDlp', 'dlpEnforcementMode', 'dlpCustomPatterns',
+  'siemForwarding', 'siemEndpoint', 'siemFormat', 'siemBatchSize',
+  'postureMonitoring', 'postureHeartbeatMinutes', 'autoHealDrift', 'streamPostureToSiem',
+  'webAuthnAdminLock', 'declarativeSupplyChain', 'dynamicCspHardening', 'cspMode',
+  'stripCrossSiteHeaders', 'referrerSanitizeMode',
+  'blockedScriptDomains', 'blockedNavigationDomains', 'cspExemptDomains', 'whitelistedDomains'
+];
+
+const FLEET_POLICY_ENUMS = {
+  webRtcPolicyMode: ['default_public_interface_only', 'disable_non_proxied_udp'],
+  dlpEnforcementMode: ['block', 'audit'],
+  siemFormat: ['ecs_json', 'cef', 'rfc5424'],
+  cspMode: ['standard', 'strict'],
+  referrerSanitizeMode: ['cross_origin_strip', 'strict_all_strip']
+};
+
+function sanitizeRemoteFleetPolicy(rawPolicy) {
+  if (!rawPolicy || typeof rawPolicy !== 'object' || Array.isArray(rawPolicy)) {
+    return {};
+  }
+  const clean = {};
+  for (const key of FLEET_POLICY_ALLOWED_KEYS) {
+    if (!Object.prototype.hasOwnProperty.call(rawPolicy, key)) continue;
+    const val = rawPolicy[key];
+    const defaultVal = DEFAULT_SETTINGS[key];
+
+    if (Array.isArray(defaultVal)) {
+      if (Array.isArray(val)) {
+        clean[key] = Array.from(new Set(
+          val.filter((item) => typeof item === 'string').map((item) => item.trim()).filter(Boolean)
+        ));
+      }
+    } else if (typeof defaultVal === 'boolean') {
+      if (typeof val === 'boolean') {
+        clean[key] = val;
+      }
+    } else if (typeof defaultVal === 'number') {
+      const parsed = parseInt(val, 10);
+      if (Number.isFinite(parsed)) {
+        const max = key === 'siemBatchSize' ? 100 : 1440;
+        clean[key] = Math.max(1, Math.min(max, parsed));
+      }
+    } else if (Object.prototype.hasOwnProperty.call(FLEET_POLICY_ENUMS, key)) {
+      if (typeof val === 'string' && FLEET_POLICY_ENUMS[key].includes(val)) {
+        clean[key] = val;
+      }
+    } else if (key === 'siemEndpoint' && typeof val === 'string') {
+      if (!val.trim() || validateSecureEndpoint(val, 'SIEM Ingestion Endpoint URL').valid) {
+        clean[key] = val.trim();
+      }
+    }
+  }
+  return clean;
+}
+
 function resolveEffectiveSettings(callback) {
-  chrome.storage.local.get(['settings'], (localRes) => {
+  chrome.storage.local.get(['settings', 'fleetPolicySnapshot'], (localRes) => {
     const local = Object.assign({}, DEFAULT_SETTINGS, localRes.settings || {});
+    const applyLayering = (managedSettings, isManaged) => {
+      const baseWithManagedPrecheck = Object.assign({}, local, managedSettings || {});
+      const fleetSyncEnabled = !!baseWithManagedPrecheck.fleetPolicySync;
+      const snapshot = localRes.fleetPolicySnapshot;
+      const fleetPolicy = (fleetSyncEnabled && snapshot && snapshot.policy && typeof snapshot.policy === 'object')
+        ? sanitizeRemoteFleetPolicy(snapshot.policy)
+        : {};
+      const fleetKeys = Object.keys(fleetPolicy);
+
+      // Precedence: Local < Verified Fleet Policy < Chrome Managed GPO/MDM
+      const effective = Object.assign({}, local, fleetPolicy, managedSettings || {});
+
+      // Union array-based domain and DLP pattern policies across local, fleet, and managed layers
+      const unionArrayKeys = [
+        'whitelistedDomains',
+        'blockedScriptDomains',
+        'blockedNavigationDomains',
+        'cspExemptDomains',
+        'dlpCustomPatterns'
+      ];
+      unionArrayKeys.forEach((key) => {
+        const merged = [];
+        if (managedSettings && Array.isArray(managedSettings[key])) merged.push(...managedSettings[key]);
+        if (Array.isArray(fleetPolicy[key])) merged.push(...fleetPolicy[key]);
+        if (Array.isArray(local[key])) merged.push(...local[key]);
+        if (
+          (managedSettings && Array.isArray(managedSettings[key])) ||
+          Array.isArray(fleetPolicy[key]) ||
+          Array.isArray(local[key])
+        ) {
+          effective[key] = Array.from(new Set(merged));
+        } else if (!Array.isArray(effective[key])) {
+          effective[key] = [];
+        }
+      });
+
+      const managedLocked = isManaged
+        ? (Array.isArray(managedSettings.forcedLockedSettings) ? managedSettings.forcedLockedSettings : Object.keys(managedSettings))
+        : [];
+      const lockedKeys = Array.from(new Set([...managedLocked, ...fleetKeys]));
+
+      callback(effective, lockedKeys, isManaged, managedSettings || {}, fleetKeys);
+    };
+
     if (chrome.storage && chrome.storage.managed) {
       chrome.storage.managed.get(null, (managedSettings) => {
         if (chrome.runtime.lastError || !managedSettings || Object.keys(managedSettings).length === 0) {
-          callback(local, [], false, {});
+          applyLayering({}, false);
           return;
         }
-
-        const effective = Object.assign({}, local, managedSettings);
-
-        // Union array-based domain and DLP pattern policies if defined in both managed and local storage
-        const unionArrayKeys = [
-          'whitelistedDomains',
-          'blockedScriptDomains',
-          'blockedNavigationDomains',
-          'cspExemptDomains',
-          'dlpCustomPatterns'
-        ];
-        unionArrayKeys.forEach((key) => {
-          if (Array.isArray(managedSettings[key]) && Array.isArray(local[key])) {
-            effective[key] = Array.from(new Set([
-              ...managedSettings[key],
-              ...local[key]
-            ]));
-          } else if (Array.isArray(managedSettings[key])) {
-            effective[key] = Array.from(new Set(managedSettings[key]));
-          } else if (!Array.isArray(effective[key])) {
-            effective[key] = [];
-          }
-        });
-
-        const lockedKeys = Array.isArray(managedSettings.forcedLockedSettings)
-          ? managedSettings.forcedLockedSettings
-          : Object.keys(managedSettings);
-
-        callback(effective, lockedKeys, true, managedSettings);
+        applyLayering(managedSettings, true);
       });
     } else {
-      callback(local, [], false, {});
+      applyLayering({}, false);
     }
   });
 }
@@ -523,6 +605,7 @@ if (chrome.storage && chrome.storage.onChanged) {
         syncWebRtcHandlingPolicy(!!effective.blockWebRtcLeak, effective.webRtcPolicyMode);
         syncDeclarativeSupplyChainRules(effective, effective.whitelistedDomains, true);
         syncPostureAlarm();
+        syncFleetPolicyAlarm();
         broadcastPolicyToTabs(effective, lockedKeys, isManaged);
       });
     } else if (area === 'local') {
@@ -532,14 +615,17 @@ if (chrome.storage && chrome.storage.onChanged) {
         inMemoryAttestationKeypair = null;
         idbClearKeypair();
       }
-      if (changes.settings) {
-        if (!changes.settings.newValue) {
+      if (changes.settings || changes.fleetPolicySnapshot) {
+        if (changes.settings && !changes.settings.newValue) {
           lastDnrPolicySignature = null;
         }
         resolveEffectiveSettings((effective, lockedKeys, isManaged) => {
           syncWebRtcHandlingPolicy(!!effective.blockWebRtcLeak, effective.webRtcPolicyMode);
           syncDeclarativeSupplyChainRules(effective, effective.whitelistedDomains, true);
           syncPostureAlarm();
+          if (changes.settings) {
+            syncFleetPolicyAlarm();
+          }
           broadcastPolicyToTabs(effective, lockedKeys, isManaged);
         });
       }
@@ -576,6 +662,121 @@ function arrayBufferToBase64(buffer) {
     binary += String.fromCharCode(bytes[i]);
   }
   return btoa(binary);
+}
+
+function base64ToArrayBuffer(base64) {
+  const binary = atob(String(base64 || '').trim());
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes.buffer;
+}
+
+function parsePinnedEcdsaJwk(input) {
+  let obj = input;
+  if (typeof input === 'string') {
+    const trimmed = input.trim();
+    if (!trimmed) return null;
+    try {
+      obj = JSON.parse(trimmed);
+    } catch (e) {
+      return null;
+    }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+  if (obj.kty !== 'EC' || obj.crv !== 'P-256' || typeof obj.x !== 'string' || typeof obj.y !== 'string' || !obj.x || !obj.y) {
+    return null;
+  }
+  return { crv: 'P-256', kty: 'EC', x: obj.x, y: obj.y };
+}
+
+async function verifySignedFleetPolicyPayload(snapshot, pinnedPublicKeyJwkInput, existingSyncState) {
+  const pinnedJwk = parsePinnedEcdsaJwk(pinnedPublicKeyJwkInput);
+  if (!pinnedJwk) {
+    return { valid: false, reason: 'No valid pinned ECDSA P-256 public key JWK configured.' };
+  }
+  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) {
+    return { valid: false, reason: 'Remote fleet policy payload is not a JSON object.' };
+  }
+  if (snapshot.schemaVersion !== 'browseclean-fleet-policy-v1') {
+    return { valid: false, reason: `Unsupported fleet policy schemaVersion: ${snapshot.schemaVersion || 'missing'}` };
+  }
+  if (typeof snapshot.signedAt !== 'string' || Number.isNaN(Date.parse(snapshot.signedAt))) {
+    return { valid: false, reason: 'Fleet policy payload missing valid ISO signedAt timestamp.' };
+  }
+  if (existingSyncState && existingSyncState.lastSignedAt) {
+    const incomingMs = Date.parse(snapshot.signedAt);
+    const prevMs = Date.parse(existingSyncState.lastSignedAt);
+    if (Number.isFinite(prevMs) && incomingMs < prevMs) {
+      return { valid: false, reason: `Rollback rejected: incoming policy (${snapshot.signedAt}) is older than applied snapshot (${existingSyncState.lastSignedAt}).` };
+    }
+  }
+  if (!snapshot.policy || typeof snapshot.policy !== 'object' || Array.isArray(snapshot.policy)) {
+    return { valid: false, reason: 'Fleet policy payload missing policy object.' };
+  }
+
+  const att = snapshot.attestation;
+  if (!att || typeof att !== 'object' || att.algorithm !== 'ECDSA-P256-SHA256' || typeof att.signature !== 'string' || !att.signature) {
+    return { valid: false, reason: 'Missing or unsupported ECDSA-P256-SHA256 attestation block.' };
+  }
+
+  const payloadPubJwk = parsePinnedEcdsaJwk(att.publicKeyJwk);
+  if (!payloadPubJwk) {
+    return { valid: false, reason: 'Attestation publicKeyJwk is missing or not valid ECDSA P-256.' };
+  }
+
+  const pinnedFp = await computeSha256(canonicalizeJson(pinnedJwk));
+  const payloadFp = await computeSha256(canonicalizeJson(payloadPubJwk));
+  if (pinnedFp !== payloadFp) {
+    return { valid: false, reason: 'Untrusted policy signer: server public key does not match pinned ECDSA P-256 JWK.' };
+  }
+
+  const expectedPolicyHash = await computeSha256(canonicalizeJson(snapshot.policy));
+  if (expectedPolicyHash !== snapshot.policyHash) {
+    return { valid: false, reason: 'Policy integrity mismatch: computed SHA-256 differs from snapshot policyHash.' };
+  }
+
+  let sigBytes;
+  try {
+    sigBytes = base64ToArrayBuffer(att.signature);
+  } catch (e) {
+    return { valid: false, reason: 'Malformed Base64 ECDSA signature.' };
+  }
+
+  try {
+    const cryptoKey = await crypto.subtle.importKey(
+      'jwk',
+      pinnedJwk,
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['verify']
+    );
+    const unsignedPayload = Object.assign({}, snapshot);
+    delete unsignedPayload.attestation;
+    const encoded = new TextEncoder().encode(canonicalizeJson(unsignedPayload));
+    const sigOk = await crypto.subtle.verify(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      cryptoKey,
+      sigBytes,
+      encoded
+    );
+    if (!sigOk) {
+      return { valid: false, reason: 'ECDSA P-256 cryptographic signature verification FAILED.' };
+    }
+    return {
+      valid: true,
+      policyHash: expectedPolicyHash,
+      keyId: att.keyId || pinnedFp.slice(0, 16),
+      pinnedKeyFingerprint: pinnedFp,
+      signedAt: snapshot.signedAt,
+      revision: typeof snapshot.revision === 'number' ? snapshot.revision : null,
+      note: String(snapshot.note || ''),
+      sanitizedPolicy: sanitizeRemoteFleetPolicy(snapshot.policy)
+    };
+  } catch (err) {
+    return { valid: false, reason: err.message || 'Cryptographic policy signature check errored.' };
+  }
 }
 
 let attestationKeyPromise = null;
@@ -1062,9 +1263,10 @@ const siemStats = {
   lastDispatchStatus: 'Idle'
 };
 
-function validateSiemEndpoint(rawUrl) {
+function validateSecureEndpoint(rawUrl, label) {
+  const name = label || 'SIEM Ingestion Endpoint URL';
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
-    return { valid: false, error: 'SIEM Ingestion Endpoint URL is empty.' };
+    return { valid: false, error: `${name} is empty.` };
   }
   try {
     const parsed = new URL(rawUrl.trim());
@@ -1074,10 +1276,14 @@ function validateSiemEndpoint(rawUrl) {
     if (parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '[::1]')) {
       return { valid: true, url: parsed.toString() };
     }
-    return { valid: false, error: 'Insecure SIEM endpoint rejected: HTTPS is required (http:// is only permitted for localhost).' };
+    return { valid: false, error: `Insecure endpoint rejected (${name}): HTTPS is required (http:// is only permitted for localhost).` };
   } catch (e) {
-    return { valid: false, error: 'Invalid SIEM Ingestion Endpoint URL format.' };
+    return { valid: false, error: `Invalid ${name} format.` };
   }
+}
+
+function validateSiemEndpoint(rawUrl) {
+  return validateSecureEndpoint(rawUrl, 'SIEM Ingestion Endpoint URL');
 }
 
 function getPersistedSiemQueue() {
@@ -1446,17 +1652,171 @@ function runPostureHeartbeat(options) {
   });
 }
 
+const FLEET_POLICY_ALARM_NAME = 'browseclean_fleet_policy_sync';
+
+function syncFleetPolicyAlarm() {
+  if (!chrome.alarms || !chrome.alarms.create) return;
+  resolveEffectiveSettings((effective) => {
+    if (!effective.fleetPolicySync || !validateSecureEndpoint(effective.fleetPolicyUrl, 'Fleet Policy Endpoint URL').valid) {
+      chrome.alarms.clear(FLEET_POLICY_ALARM_NAME);
+      return;
+    }
+    const rawMins = parseInt(effective.fleetPolicySyncMinutes, 10);
+    const periodInMinutes = Math.max(1, Math.min(1440, Number.isFinite(rawMins) ? rawMins : 15));
+    chrome.alarms.create(FLEET_POLICY_ALARM_NAME, { periodInMinutes });
+  });
+}
+
+async function pullAndApplyFleetPolicy(options) {
+  const opts = options || {};
+  const startTime = Date.now();
+  const baseState = await new Promise((resolve) => {
+    resolveEffectiveSettings((effective, _lockedKeys, _isManaged, managedSettings) => {
+      chrome.storage.local.get(['fleetSyncState', 'fleetPolicySnapshot', 'settings'], (localRes) => {
+        resolve({ effective, managedSettings, localRes });
+      });
+    });
+  });
+
+  const targetUrl = typeof opts.url === 'string' && opts.url.trim()
+    ? opts.url.trim()
+    : (baseState.effective.fleetPolicyUrl || '');
+  const pinnedJwkRaw = opts.pinnedJwk !== undefined && String(opts.pinnedJwk).trim()
+    ? opts.pinnedJwk
+    : (baseState.effective.fleetPolicyPublicKeyJwk || '');
+
+  const urlCheck = validateSecureEndpoint(targetUrl, 'Fleet Policy Endpoint URL');
+  const prevSyncState = (baseState.localRes && baseState.localRes.fleetSyncState) || {};
+  const nowIso = new Date().toISOString();
+
+  const recordFailure = async (statusLabel, errorMsg) => {
+    const failedState = Object.assign({}, prevSyncState, {
+      lastSyncAt: nowIso,
+      lastStatus: statusLabel,
+      lastError: errorMsg
+    });
+    await new Promise((r) => chrome.storage.local.set({ fleetSyncState: failedState }, r));
+    appendAuditLogEntry({
+      domain: 'browseclean.fleet',
+      category: 'policySync',
+      action: statusLabel === 'rejected' ? 'fleet_policy_rejected' : 'fleet_policy_sync_error',
+      details: `Fleet policy pull failed (${statusLabel}): ${errorMsg}`
+    });
+    return { success: false, status: statusLabel, error: errorMsg, state: failedState };
+  };
+
+  if (!urlCheck.valid) {
+    return recordFailure('error', urlCheck.error);
+  }
+
+  if (!parsePinnedEcdsaJwk(pinnedJwkRaw)) {
+    return recordFailure('rejected', 'No valid pinned ECDSA P-256 public key JWK configured.');
+  }
+
+  try {
+    const response = await fetch(urlCheck.url, {
+      method: 'GET',
+      headers: { Accept: 'application/json' }
+    });
+    if (!response.ok) {
+      return recordFailure('error', `HTTP ${response.status} ${response.statusText || ''}`.trim());
+    }
+
+    const snapshot = await response.json();
+    const verified = await verifySignedFleetPolicyPayload(snapshot, pinnedJwkRaw, prevSyncState);
+    if (!verified.valid) {
+      return recordFailure('rejected', verified.reason);
+    }
+
+    const appliedKeys = Object.keys(verified.sanitizedPolicy);
+    if (appliedKeys.length === 0) {
+      return recordFailure('rejected', 'Verified fleet policy contained zero permitted configuration keys.');
+    }
+
+    const storedSnapshot = {
+      schemaVersion: 'browseclean-fleet-policy-v1',
+      revision: verified.revision,
+      signedAt: verified.signedAt,
+      policyHash: verified.policyHash,
+      keyId: verified.keyId,
+      pinnedKeyFingerprint: verified.pinnedKeyFingerprint,
+      note: verified.note,
+      appliedAt: nowIso,
+      appliedKeys: appliedKeys,
+      policy: verified.sanitizedPolicy
+    };
+
+    const nextSyncState = {
+      lastSyncAt: nowIso,
+      lastSignedAt: verified.signedAt,
+      lastStatus: 'verified',
+      lastPolicyHash: verified.policyHash,
+      lastKeyId: verified.keyId,
+      lastRevision: verified.revision,
+      lastNote: verified.note,
+      lastError: '',
+      appliedKeys: appliedKeys
+    };
+
+    const toStore = {
+      fleetPolicySnapshot: storedSnapshot,
+      fleetSyncState: nextSyncState
+    };
+    if (opts.persistConfig && !(baseState.managedSettings && baseState.managedSettings.fleetPolicyUrl)) {
+      const updatedLocalSettings = Object.assign({}, DEFAULT_SETTINGS, (baseState.localRes && baseState.localRes.settings) || {}, {
+        fleetPolicySync: true,
+        fleetPolicyUrl: urlCheck.url,
+        fleetPolicyPublicKeyJwk: typeof pinnedJwkRaw === 'string' ? pinnedJwkRaw.trim() : JSON.stringify(pinnedJwkRaw)
+      });
+      toStore.settings = updatedLocalSettings;
+    }
+
+    await new Promise((r) => chrome.storage.local.set(toStore, r));
+
+    await new Promise((resolve) => {
+      resolveEffectiveSettings((effective, lockedKeys, isManaged) => {
+        syncWebRtcHandlingPolicy(!!effective.blockWebRtcLeak, effective.webRtcPolicyMode);
+        syncDeclarativeSupplyChainRules(effective, effective.whitelistedDomains, true);
+        syncPostureAlarm();
+        syncFleetPolicyAlarm();
+        broadcastPolicyToTabs(effective, lockedKeys, isManaged);
+        resolve();
+      });
+    });
+
+    appendAuditLogEntry({
+      domain: 'browseclean.fleet',
+      category: 'policySync',
+      action: 'fleet_policy_applied',
+      details: `Verified ECDSA P-256 fleet policy (keyId=${verified.keyId}, hash=${verified.policyHash.slice(0, 12)}, keys=${appliedKeys.length})`
+    });
+
+    return {
+      success: true,
+      status: 'verified',
+      latencyMs: Date.now() - startTime,
+      snapshot: storedSnapshot,
+      state: nextSyncState
+    };
+  } catch (err) {
+    return recordFailure('error', err.message || 'Network or JSON parsing error while pulling signed fleet policy.');
+  }
+}
+
 if (chrome.alarms && chrome.alarms.onAlarm) {
   chrome.alarms.onAlarm.addListener((alarm) => {
     if (alarm && alarm.name === POSTURE_ALARM_NAME) {
       runPostureHeartbeat({ triggerSiem: true });
     } else if (alarm && alarm.name === SIEM_RETRY_ALARM_NAME) {
       flushPersistedSiemQueue();
+    } else if (alarm && alarm.name === FLEET_POLICY_ALARM_NAME) {
+      pullAndApplyFleetPolicy({ triggerReason: 'alarm' });
     }
   });
 }
 
 syncPostureAlarm();
+syncFleetPolicyAlarm();
 flushPersistedSiemQueue();
 
 function queueSiemEvent(entry, settings) {
@@ -1549,8 +1909,8 @@ function appendAuditLogEntry(entry, callback) {
 // Telemetry, Audit Logging & Badge Synchronization
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.action === 'getEffectiveSettings') {
-    resolveEffectiveSettings((settings, lockedKeys, isManaged, managedSettings) => {
-      sendResponse({ settings, lockedKeys, isManaged, managedSettings: managedSettings || {} });
+    resolveEffectiveSettings((settings, lockedKeys, isManaged, managedSettings, fleetKeys) => {
+      sendResponse({ settings, lockedKeys, isManaged, managedSettings: managedSettings || {}, fleetKeys: fleetKeys || [] });
     });
     return true;
   }
@@ -2015,10 +2375,52 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message.action === 'getFleetSyncDiagnostics') {
+    resolveEffectiveSettings((settings, lockedKeys, isManaged) => {
+      chrome.storage.local.get(['fleetSyncState', 'fleetPolicySnapshot'], (res) => {
+        const pinned = parsePinnedEcdsaJwk(settings.fleetPolicyPublicKeyJwk);
+        const syncState = res.fleetSyncState || {
+          lastSyncAt: null,
+          lastSignedAt: null,
+          lastStatus: 'never_synced',
+          lastPolicyHash: '',
+          lastKeyId: '',
+          lastRevision: null,
+          lastNote: '',
+          lastError: '',
+          appliedKeys: []
+        };
+        sendResponse({
+          enabled: !!settings.fleetPolicySync,
+          url: settings.fleetPolicyUrl || '',
+          intervalMinutes: parseInt(settings.fleetPolicySyncMinutes, 10) || 15,
+          hasPinnedKey: !!pinned,
+          snapshot: res.fleetPolicySnapshot || null,
+          state: syncState,
+          isManaged: !!isManaged,
+          lockedKeys: lockedKeys || []
+        });
+      });
+    });
+    return true;
+  }
+
+  if (message.action === 'syncFleetPolicyNow') {
+    pullAndApplyFleetPolicy({
+      url: message.url,
+      pinnedJwk: message.pinnedJwk,
+      persistConfig: !!message.persistConfig,
+      triggerReason: 'manual'
+    })
+      .then((result) => sendResponse(result))
+      .catch((err) => sendResponse({ success: false, status: 'error', error: err.message || 'Fleet sync failed' }));
+    return true;
+  }
+
   if (message.action === 'generateSanitizedSupportBundle') {
     resolveEffectiveSettings((settings, lockedKeys, isManaged) => {
       chrome.storage.local.get(
-        ['auditLog', 'stats', 'lastPostureReport', 'postureStats', 'attestationPublicMeta', 'webAuthnCredential', 'pamPassphraseHash', 'siemPendingQueue'],
+        ['auditLog', 'stats', 'lastPostureReport', 'postureStats', 'attestationPublicMeta', 'webAuthnCredential', 'pamPassphraseHash', 'siemPendingQueue', 'fleetSyncState'],
         async (res) => {
           try {
             const manifest = (chrome.runtime && chrome.runtime.getManifest)
@@ -2041,6 +2443,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 redactedSettings.siemEndpoint = `${parsedEndpoint.origin}/[REDACTED_PATH]`;
               } catch (e) {
                 redactedSettings.siemEndpoint = '[REDACTED_INVALID_URL]';
+              }
+            }
+            if (redactedSettings.fleetPolicyUrl) {
+              try {
+                const parsedFleetUrl = new URL(redactedSettings.fleetPolicyUrl);
+                redactedSettings.fleetPolicyUrl = `${parsedFleetUrl.origin}/[REDACTED_PATH]`;
+              } catch (e) {
+                redactedSettings.fleetPolicyUrl = '[REDACTED_INVALID_URL]';
               }
             }
             redactedSettings.dlpCustomPatterns = `[REDACTED: ${Array.isArray(settings.dlpCustomPatterns) ? settings.dlpCustomPatterns.length : 0} pattern(s)]`;
@@ -2104,6 +2514,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                   report: res.lastPostureReport || null,
                   stats: res.postureStats || null
                 },
+                fleetPolicySync: {
+                  enabled: !!settings.fleetPolicySync,
+                  state: res.fleetSyncState || null
+                },
                 auditChainSummary: {
                   totalBlocks: auditLog.length,
                   valid: auditVerification.valid,
@@ -2122,6 +2536,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 redactionsApplied: [
                   'siemAuthHeader',
                   'siemEndpointPathAndQuery',
+                  'fleetPolicyUrlPathAndQuery',
                   'auditTrail',
                   'dlpCustomPatterns',
                   'whitelistedDomains',
