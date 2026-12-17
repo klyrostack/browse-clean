@@ -12,6 +12,9 @@
   const endpointsTbody = document.getElementById('endpointsTbody');
   const alertsList = document.getElementById('alertsList');
   const policyMetaBox = document.getElementById('policyMetaBox');
+  const policyPublicKeyBox = document.getElementById('policyPublicKeyBox');
+  const copyPublicKeyBtn = document.getElementById('copyPublicKeyBtn');
+  const policyHistoryList = document.getElementById('policyHistoryList');
   const policyJsonEditor = document.getElementById('policyJsonEditor');
   const policyNoteInput = document.getElementById('policyNoteInput');
   const publishPolicyBtn = document.getElementById('publishPolicyBtn');
@@ -19,6 +22,7 @@
   const publishStatusBox = document.getElementById('publishStatusBox');
 
   let currentSignedPolicy = null;
+  let currentPublicKeyInfo = null;
 
   function renderEndpoints(endpoints) {
     endpointsTbody.replaceChildren();
@@ -92,12 +96,44 @@
     });
   }
 
-  function renderPolicyPanel(signed) {
+  function renderPolicyPanel(signed, publicKeyInfo, history) {
     currentSignedPolicy = signed || null;
-    if (!signed) return;
-    policyMetaBox.textContent = `Key ID: ${signed.attestation?.keyId || 'N/A'} | Hash: ${(signed.policyHash || '').slice(0, 20)}... | Signed: ${signed.signedAt}`;
-    if (!policyJsonEditor.dataset.dirty) {
-      policyJsonEditor.value = JSON.stringify(signed.policy || {}, null, 2);
+    if (publicKeyInfo) {
+      currentPublicKeyInfo = publicKeyInfo;
+      policyPublicKeyBox.textContent = `Root Key Pin: Key ID ${publicKeyInfo.keyId || 'N/A'} | SPKI ${(publicKeyInfo.spkiFingerprint || '').slice(0, 20)}...`;
+    }
+    if (signed) {
+      const revLabel = signed.revision !== undefined ? `Rev #${signed.revision} | ` : '';
+      policyMetaBox.textContent = `${revLabel}Key ID: ${signed.attestation?.keyId || 'N/A'} | Hash: ${(signed.policyHash || '').slice(0, 20)}... | Signed: ${signed.signedAt}`;
+      if (!policyJsonEditor.dataset.dirty) {
+        policyJsonEditor.value = JSON.stringify(signed.policy || {}, null, 2);
+      }
+    }
+    if (policyHistoryList) {
+      policyHistoryList.replaceChildren();
+      if (!Array.isArray(history) || history.length === 0) {
+        const li = document.createElement('li');
+        li.className = 'alert-item muted';
+        li.textContent = 'No signed policy revisions published yet.';
+        policyHistoryList.appendChild(li);
+      } else {
+        history.forEach((item) => {
+          const li = document.createElement('li');
+          li.className = 'alert-item';
+          const head = document.createElement('strong');
+          head.className = 'info';
+          head.textContent = `Revision #${item.revision ?? '?'} — Hash ${(item.policyHash || '').slice(0, 14)}...`;
+          const noteSpan = document.createElement('span');
+          noteSpan.textContent = item.note || 'No release note';
+          const tsSpan = document.createElement('span');
+          tsSpan.className = 'muted';
+          tsSpan.textContent = `${item.signedAt || ''} (Key ${item.keyId || 'N/A'})`;
+          li.appendChild(head);
+          li.appendChild(noteSpan);
+          li.appendChild(tsSpan);
+          policyHistoryList.appendChild(li);
+        });
+      }
     }
   }
 
@@ -114,10 +150,30 @@
 
       renderEndpoints(data.endpoints);
       renderAlerts(data.recentAlerts);
-      renderPolicyPanel(data.signedPolicy);
+      renderPolicyPanel(data.signedPolicy, data.publicKeyInfo, data.policyHistory);
     } catch (err) {
       lastUpdatedLabel.textContent = `Sync error: ${err.message}`;
     }
+  }
+
+  if (copyPublicKeyBtn) {
+    copyPublicKeyBtn.addEventListener('click', async () => {
+      const jwk = currentPublicKeyInfo?.publicKeyJwk || currentSignedPolicy?.attestation?.publicKeyJwk;
+      if (!jwk) return;
+      const serialized = JSON.stringify({ kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y });
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(serialized);
+        }
+        publishStatusBox.hidden = false;
+        publishStatusBox.className = 'status-banner ok';
+        publishStatusBox.textContent = `Copied pinned ECDSA P-256 JWK (${currentPublicKeyInfo?.keyId || 'active'}) to clipboard.`;
+      } catch (err) {
+        publishStatusBox.hidden = false;
+        publishStatusBox.className = 'status-banner danger';
+        publishStatusBox.textContent = `Clipboard copy blocked: ${err.message}`;
+      }
+    });
   }
 
   policyJsonEditor.addEventListener('input', () => {
@@ -147,7 +203,8 @@
         return;
       }
       delete policyJsonEditor.dataset.dirty;
-      renderPolicyPanel(data);
+      renderPolicyPanel(data, currentPublicKeyInfo, null);
+      refreshSummary();
       publishStatusBox.className = 'status-banner ok';
       publishStatusBox.textContent = `Signed & published policy (${(data.policyHash || '').slice(0, 16)}...)`;
     } catch (err) {
