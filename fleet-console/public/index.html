@@ -77,7 +77,9 @@
       <div class="panel">
         <div class="panel-header">
           <h2>Signed Fleet Policy Publisher (ECDSA P-256)</h2>
+          <button type="button" id="copyPublicKeyBtn" class="btn btn-secondary">Copy Pinned JWK</button>
         </div>
+        <div class="policy-meta" id="policyPublicKeyBox">Root Key Pin: Loading...</div>
         <div class="policy-meta" id="policyMetaBox"></div>
         <textarea id="policyJsonEditor" rows="12" spellcheck="false"></textarea>
         <div class="policy-actions">
@@ -86,6 +88,10 @@
           <button type="button" id="downloadSignedPolicyBtn" class="btn btn-secondary">Download Signed Snapshot</button>
         </div>
         <div id="publishStatusBox" class="status-banner" hidden></div>
+        <div class="panel-header">
+          <h2>Published Policy Revisions</h2>
+        </div>
+        <ul id="policyHistoryList" class="alert-list"></ul>
       </div>
     </section>
   </main>
