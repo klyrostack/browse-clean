@@ -200,6 +200,26 @@
       "type": "string",
       "enum": ["cross_origin_strip", "strict_all_strip"]
     },
+    "fleetPolicySync": {
+      "title": "Enable Zero-Trust Signed Fleet Policy Sync",
+      "description": "Enforce periodic HTTPS pulling of ECDSA P-256 signed baseline policies from the Central Fleet Console.",
+      "type": "boolean"
+    },
+    "fleetPolicyUrl": {
+      "title": "Signed Fleet Policy Feed URL",
+      "description": "HTTPS endpoint serving the ECDSA-P256-SHA256 signed browseclean-fleet-policy-v1 JSON snapshot (e.g. https://fleet.corp.internal:8443/api/v1/policy).",
+      "type": "string"
+    },
+    "fleetPolicyPublicKeyJwk": {
+      "title": "Pinned ECDSA P-256 Public Key (JWK)",
+      "description": "JSON string of the pinned ECDSA P-256 public key JWK used to cryptographically verify pulled fleet policy payloads (fail-closed key pinning).",
+      "type": "string"
+    },
+    "fleetPolicySyncMinutes": {
+      "title": "Fleet Policy Sync Interval (Minutes)",
+      "description": "Periodic polling interval in minutes (1-1440) for verifying and applying remote signed fleet policies.",
+      "type": "integer"
+    },
     "blockedScriptDomains": {
       "title": "Managed Blocked Script & Tracker Domains",
       "description": "List of third-party script, telemetry, and tracker domains blocked at the Chromium socket layer via declarativeNetRequest.",
