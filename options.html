@@ -482,6 +482,29 @@
             <button id="exportComplianceCsvBtn" class="btn btn-secondary">Download CSV</button>
           </div>
 
+          <div style="border-top: 1px solid var(--border-subtle); padding-top: 14px; display: flex; flex-direction: column; gap: 10px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
+              <div>
+                <span class="action-title">Live Security Incident Timeline</span>
+                <p class="action-desc">Inspect hash-chained interventions in real time filtered by defense category.</p>
+              </div>
+              <div style="display: flex; gap: 8px; align-items: center;">
+                <select id="incidentFilterSelect" class="select-input" aria-label="Filter security incidents by category" style="background: #18181b; color: #e4e4e7; border: 1px solid var(--border-subtle); border-radius: 4px; padding: 5px 8px; font-size: 12px;">
+                  <option value="all">All Categories</option>
+                  <option value="lockdown">Lockdown</option>
+                  <option value="formDlp">Upload/Paste DLP</option>
+                  <option value="phishing">Phishing Spoofs</option>
+                  <option value="policySync">Fleet Policy Sync</option>
+                  <option value="posture">Posture &amp; Drift</option>
+                  <option value="webRtc">WebRTC Shield</option>
+                  <option value="supplyChain">Supply-Chain DNR</option>
+                </select>
+                <button id="refreshIncidentsBtn" class="btn btn-secondary">Refresh Feed</button>
+              </div>
+            </div>
+            <ul id="incidentFeedList" class="list" style="max-height: 220px; overflow-y: auto;"></ul>
+          </div>
+
           <div class="action-row danger">
             <div>
               <span class="action-title">Purge Audit Journal</span>
@@ -707,6 +730,59 @@
             <button id="runPostureCheckBtn" class="btn btn-secondary">Run Posture Check</button>
           </div>
           <div id="postureResultBox" class="audit-verify-alert" style="display: none;"></div>
+        </div>
+
+        <div class="pane-header" style="margin-top: 36px;">
+          <h1>Zero-Trust Endpoint Lockdown &amp; Auto-Quarantine</h1>
+          <p class="subtitle">One-click and automated threat isolation: enforces disable_non_proxied_udp WebRTC, strict Trusted Types CSP, global header sanitization, and mandatory DLP blocking.</p>
+        </div>
+
+        <div class="card">
+          <div class="audit-status-grid">
+            <div class="audit-stat-box">
+              <span class="audit-stat-val" id="lockdownStatusVal" style="color: #34D399;">Standard</span>
+              <span class="audit-stat-lbl">Isolation State</span>
+            </div>
+            <div class="audit-stat-box">
+              <span class="audit-stat-val" id="lockdownSourceVal">Inactive</span>
+              <span class="audit-stat-lbl">Enforcement Trigger</span>
+            </div>
+            <div class="audit-stat-box">
+              <span class="audit-stat-val" id="lockdownRiskScoreVal" style="color: #34D399;">0 / 100</span>
+              <span class="audit-stat-lbl">Endpoint Risk Score</span>
+            </div>
+          </div>
+
+          <div class="row">
+            <div class="row-meta">
+              <span class="row-title">Enable Zero-Trust Endpoint Lockdown</span>
+              <span class="row-desc">Locks all security shields ON and switches WebRTC, CSP, Header Sanitization, and DLP to maximum enforcement mode.</span>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="opt-strict-lockdown">
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="row">
+            <div class="row-meta">
+              <span class="row-title">Auto-Quarantine on Critical Integrity Breach</span>
+              <span class="row-desc">Automatically engages Endpoint Lockdown whenever periodic posture monitoring detects a tampered SHA-256 audit chain.</span>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="opt-auto-lockdown-critical">
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="action-row">
+            <div>
+              <span class="action-title">Engage or Release Emergency Lockdown</span>
+              <p class="action-desc">Releasing an active lockdown requires PAM biometric/passphrase step-up authentication when WebAuthn admin lock is active.</p>
+            </div>
+            <button id="toggleLockdownBtn" class="btn btn-danger">Engage Lockdown</button>
+          </div>
+          <div id="lockdownAlertBox" class="audit-verify-alert" role="status" aria-live="polite" style="display: none;"></div>
         </div>
 
         <div class="pane-header" style="margin-top: 36px;">
