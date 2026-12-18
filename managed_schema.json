@@ -168,6 +168,16 @@
       "description": "Periodically stream structured endpoint posture reports to the configured enterprise SIEM collector.",
       "type": "boolean"
     },
+    "strictLockdownMode": {
+      "title": "Zero-Trust Endpoint Lockdown Mode",
+      "description": "Enforce immediate maximum browser containment: disable_non_proxied_udp WebRTC socket isolation, strict Trusted Types CSP, global header sanitization, and mandatory DLP blocking.",
+      "type": "boolean"
+    },
+    "autoLockdownOnCriticalThreat": {
+      "title": "Auto-Engage Lockdown on Critical Integrity Breach",
+      "description": "Automatically engage Endpoint Lockdown Mode whenever the posture monitor detects a compromised SHA-256 audit chain.",
+      "type": "boolean"
+    },
     "webAuthnAdminLock": {
       "title": "Enforce WebAuthn Admin Step-Up",
       "description": "Enforce biometric or hardware security key user verification before allowing administrative operations.",
