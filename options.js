@@ -81,6 +81,9 @@ document.addEventListener('DOMContentLoaded', () => {
   const exportCefBtn = document.getElementById('exportCefBtn');
   const exportSyslogBtn = document.getElementById('exportSyslogBtn');
   const clearAuditLogBtn = document.getElementById('clearAuditLogBtn');
+  const incidentFilterSelect = document.getElementById('incidentFilterSelect');
+  const refreshIncidentsBtn = document.getElementById('refreshIncidentsBtn');
+  const incidentFeedList = document.getElementById('incidentFeedList');
 
   const attestationKeyIdVal = document.getElementById('attestationKeyIdVal');
   const attestationFingerprintVal = document.getElementById('attestationFingerprintVal');
@@ -113,6 +116,14 @@ document.addEventListener('DOMContentLoaded', () => {
   const optPostureInterval = document.getElementById('opt-posture-interval');
   const runPostureCheckBtn = document.getElementById('runPostureCheckBtn');
   const postureResultBox = document.getElementById('postureResultBox');
+
+  const lockdownStatusVal = document.getElementById('lockdownStatusVal');
+  const lockdownSourceVal = document.getElementById('lockdownSourceVal');
+  const lockdownRiskScoreVal = document.getElementById('lockdownRiskScoreVal');
+  const optStrictLockdown = document.getElementById('opt-strict-lockdown');
+  const optAutoLockdownCritical = document.getElementById('opt-auto-lockdown-critical');
+  const toggleLockdownBtn = document.getElementById('toggleLockdownBtn');
+  const lockdownAlertBox = document.getElementById('lockdownAlertBox');
 
   const enterprisePolicyStatusVal = document.getElementById('enterprisePolicyStatusVal');
   const enterpriseEnforcedKeysVal = document.getElementById('enterpriseEnforcedKeysVal');
@@ -215,6 +226,8 @@ document.addEventListener('DOMContentLoaded', () => {
     postureMonitoring: optPostureMonitoring,
     autoHealDrift: optAutoHealDrift,
     streamPostureToSiem: optStreamPostureSiem,
+    strictLockdownMode: optStrictLockdown,
+    autoLockdownOnCriticalThreat: optAutoLockdownCritical,
     fleetPolicySync: optFleetPolicySync,
     restoreScroll: optScroll,
     stopAutoplay: optAutoplay,
@@ -235,6 +248,8 @@ document.addEventListener('DOMContentLoaded', () => {
     'stripCrossSiteHeaders',
     'postureMonitoring',
     'autoHealDrift',
+    'strictLockdownMode',
+    'autoLockdownOnCriticalThreat',
     'fleetPolicySync',
     'webAuthnAdminLock'
   ]);
@@ -248,6 +263,7 @@ document.addEventListener('DOMContentLoaded', () => {
     'uploadPasteDlp', 'dlpEnforcementMode', 'dlpCustomPatterns',
     'siemForwarding', 'siemEndpoint', 'siemAuthHeader', 'siemFormat', 'siemBatchSize',
     'postureMonitoring', 'postureHeartbeatMinutes', 'autoHealDrift', 'streamPostureToSiem',
+    'strictLockdownMode', 'autoLockdownOnCriticalThreat',
     'webAuthnAdminLock', 'declarativeSupplyChain', 'dynamicCspHardening', 'cspMode',
     'stripCrossSiteHeaders', 'referrerSanitizeMode',
     'fleetPolicySync', 'fleetPolicyUrl', 'fleetPolicyPublicKeyJwk', 'fleetPolicySyncMinutes',
@@ -303,6 +319,8 @@ document.addEventListener('DOMContentLoaded', () => {
     postureHeartbeatMinutes: 15,
     autoHealDrift: true,
     streamPostureToSiem: true,
+    strictLockdownMode: false,
+    autoLockdownOnCriticalThreat: false,
     webAuthnAdminLock: false,
     declarativeSupplyChain: true,
     dynamicCspHardening: true,
@@ -327,6 +345,7 @@ document.addEventListener('DOMContentLoaded', () => {
         lockedKeys = res.lockedKeys || [];
         isManaged = !!res.isManaged;
         managedSettings = res.managedSettings || {};
+        renderLockdownStatus(res.lockdown || { active: !!currentSettings.strictLockdownMode, source: 'inactive', reason: '' });
       }
 
       if (isManaged && enterpriseStatus) {
@@ -482,6 +501,18 @@ document.addEventListener('DOMContentLoaded', () => {
         setTimeout(loadPostureDiagnostics, 150);
       } else if (key === 'fleetPolicySync') {
         setTimeout(loadFleetSyncDiagnostics, 150);
+      } else if (key === 'strictLockdownMode') {
+        chrome.runtime.sendMessage({
+          action: 'setEndpointLockdown',
+          active: nextVal,
+          reason: nextVal ? 'Lockdown enabled via Options Dashboard' : 'Lockdown released via Options Dashboard'
+        }, () => {
+          loadSettings();
+          loadPostureDiagnostics();
+          loadDeclarativeDiagnostics();
+          loadAuditMetrics();
+          loadIncidentFeed();
+        });
       }
     });
   });
@@ -1216,7 +1247,65 @@ document.addEventListener('DOMContentLoaded', () => {
           }
         }
       }
+      loadIncidentFeed();
     });
+  }
+
+  function loadIncidentFeed() {
+    if (!incidentFeedList) return;
+    const category = incidentFilterSelect ? incidentFilterSelect.value : 'all';
+    chrome.runtime.sendMessage({ action: 'getAuditFeed', category, limit: 35 }, (res) => {
+      incidentFeedList.replaceChildren();
+      const events = (res && Array.isArray(res.events)) ? res.events : [];
+      if (events.length === 0) {
+        const emptyLi = document.createElement('li');
+        emptyLi.className = 'list-item';
+        emptyLi.style.cssText = 'color: var(--text-muted); font-family: inherit;';
+        emptyLi.textContent = category === 'all'
+          ? 'No security interventions recorded in local hash chain yet.'
+          : `No events recorded under category "${category}".`;
+        incidentFeedList.appendChild(emptyLi);
+        return;
+      }
+
+      events.forEach((ev) => {
+        const li = document.createElement('li');
+        li.className = 'list-item';
+        li.style.cssText = 'flex-direction: column; align-items: flex-start; gap: 4px;';
+
+        const topRow = document.createElement('div');
+        topRow.style.cssText = 'display: flex; justify-content: space-between; width: 100%; align-items: center; gap: 8px; flex-wrap: wrap;';
+
+        const badgeTitle = document.createElement('span');
+        badgeTitle.style.fontWeight = '600';
+        const isHigh = ev.category === 'lockdown' || ev.category === 'formDlp' || ev.category === 'phishing';
+        badgeTitle.style.color = isHigh ? '#F87171' : '#60A5FA';
+        badgeTitle.textContent = `[${ev.category || 'general'}] ${ev.action || 'intervene'}${ev.domain ? ' — ' + ev.domain : ''}`;
+
+        const tsSpan = document.createElement('span');
+        tsSpan.style.cssText = 'font-size: 11px; color: var(--text-muted); font-family: monospace;';
+        tsSpan.textContent = (ev.timestamp || '').replace('T', ' ').slice(0, 19);
+
+        topRow.appendChild(badgeTitle);
+        topRow.appendChild(tsSpan);
+
+        const detailSpan = document.createElement('span');
+        detailSpan.style.cssText = 'font-size: 11px; color: var(--text-muted); word-break: break-word;';
+        const shortHash = ev.entryHash ? ` [sha256:${ev.entryHash.slice(0, 10)}]` : '';
+        detailSpan.textContent = `${ev.details || 'Security shield intervention'}${shortHash}`;
+
+        li.appendChild(topRow);
+        li.appendChild(detailSpan);
+        incidentFeedList.appendChild(li);
+      });
+    });
+  }
+
+  if (incidentFilterSelect) {
+    incidentFilterSelect.addEventListener('change', loadIncidentFeed);
+  }
+  if (refreshIncidentsBtn) {
+    refreshIncidentsBtn.addEventListener('click', loadIncidentFeed);
   }
 
   if (verifyAuditChainBtn) {
@@ -1844,6 +1933,86 @@ document.addEventListener('DOMContentLoaded', () => {
         ? '#34D399'
         : (siemSt.startsWith('Failed') ? '#F87171' : '#60A5FA');
     }
+    if (lockdownRiskScoreVal && report && typeof report.riskScore === 'number') {
+      lockdownRiskScoreVal.textContent = `${report.riskScore} / 100`;
+      lockdownRiskScoreVal.style.color = report.riskScore >= 40 ? '#F87171' : (report.riskScore > 0 ? '#F59E0B' : '#34D399');
+    }
+  }
+
+  function renderLockdownStatus(lockdownInfo) {
+    const active = !!(lockdownInfo && lockdownInfo.active);
+    if (lockdownStatusVal) {
+      lockdownStatusVal.textContent = active ? 'LOCKDOWN' : 'Standard';
+      lockdownStatusVal.style.color = active ? '#F87171' : '#34D399';
+    }
+    if (lockdownSourceVal) {
+      const src = (lockdownInfo && lockdownInfo.source) || 'inactive';
+      const labelMap = {
+        inactive: 'Inactive',
+        manual_soc: 'Manual SOC',
+        policy_setting: 'Policy Switch',
+        managed_policy: 'Managed GPO',
+        audit_chain_integrity_compromised: 'Auto-Quarantine'
+      };
+      lockdownSourceVal.textContent = labelMap[src] || src;
+    }
+    if (toggleLockdownBtn) {
+      toggleLockdownBtn.textContent = active ? 'Release Lockdown' : 'Engage Lockdown';
+      toggleLockdownBtn.className = active ? 'btn btn-secondary' : 'btn btn-danger';
+      toggleLockdownBtn.disabled = !!(active && isManaged && managedSettings && managedSettings.strictLockdownMode === true);
+    }
+  }
+
+  if (toggleLockdownBtn) {
+    toggleLockdownBtn.addEventListener('click', async () => {
+      const currentlyActive = !!(currentSettings.strictLockdownMode || (lockdownStatusVal && lockdownStatusVal.textContent === 'LOCKDOWN'));
+      const nextActive = !currentlyActive;
+      if (!nextActive) {
+        const authorized = await verifyAdminStepUp();
+        if (!authorized) return;
+      }
+
+      toggleLockdownBtn.disabled = true;
+      toggleLockdownBtn.textContent = nextActive ? 'Locking Down...' : 'Releasing...';
+
+      chrome.runtime.sendMessage({
+        action: 'setEndpointLockdown',
+        active: nextActive,
+        reason: nextActive ? 'Emergency SOC Lockdown engaged via Options' : 'Lockdown released after admin verification'
+      }, (res) => {
+        toggleLockdownBtn.disabled = false;
+        if (!res || !res.success) {
+          if (lockdownAlertBox) {
+            lockdownAlertBox.style.display = 'block';
+            lockdownAlertBox.className = 'audit-verify-alert danger';
+            renderStructuredAlert(lockdownAlertBox, [
+              { parts: [{ strong: 'Lockdown Action Blocked:' }, ` ${(res && res.error) || 'Failed to toggle lockdown.'}`] }
+            ]);
+          }
+          loadSettings();
+          return;
+        }
+
+        if (lockdownAlertBox) {
+          lockdownAlertBox.style.display = 'block';
+          lockdownAlertBox.className = `audit-verify-alert ${nextActive ? 'danger' : 'success'}`;
+          renderStructuredAlert(lockdownAlertBox, [
+            {
+              parts: [
+                { strong: nextActive ? 'Zero-Trust Lockdown Engaged:' : 'Endpoint Lockdown Released:' },
+                nextActive
+                  ? ' Enforced disable_non_proxied_udp WebRTC, strict Trusted Types CSP, global header stripping, and blocking DLP.'
+                  : ' Returned to baseline organizational policy.'
+              ]
+            }
+          ]);
+        }
+        loadSettings();
+        loadPostureDiagnostics();
+        loadDeclarativeDiagnostics();
+        loadAuditMetrics();
+      });
+    });
   }
 
   function loadPostureDiagnostics() {
@@ -3068,5 +3237,6 @@ document.addEventListener('DOMContentLoaded', () => {
   loadPostureDiagnostics();
   loadDeclarativeDiagnostics();
   loadFleetSyncDiagnostics();
+  loadIncidentFeed();
   updatePamStatus();
 });
