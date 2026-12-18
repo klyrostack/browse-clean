@@ -224,6 +224,8 @@ export function createFleetConsoleServer(options = {}) {
         extensionId: extId,
         extensionVersion: posture.extensionVersion || ev.service?.version || '1.2.0',
         status: posture.status || 'healthy',
+        lockdownActive: Boolean(posture.lockdownActive),
+        riskScore: typeof posture.riskScore === 'number' ? posture.riskScore : (posture.auditChainIntegrity?.valid === false ? 45 : (posture.status === 'drift_detected' ? 25 : 0)),
         policyHash: posture.policyHash || '',
         dnrRuleCount: posture.dnrRuleCount ?? 0,
         expectedDnrRuleCount: posture.expectedDnrRuleCount ?? 0,
@@ -236,14 +238,14 @@ export function createFleetConsoleServer(options = {}) {
         lastSeenAt: timestamp
       });
 
-      if ((posture.driftsDetected && posture.driftsDetected.length > 0) || posture.auditChainIntegrity?.valid === false) {
+      if ((posture.driftsDetected && posture.driftsDetected.length > 0) || posture.auditChainIntegrity?.valid === false || posture.lockdownActive) {
         state.alerts.unshift({
           timestamp,
           endpointId,
-          severity: posture.auditChainIntegrity?.valid === false ? 'critical' : (posture.status === 'healed' ? 'info' : 'warning'),
-          category: 'posture',
-          action: posture.status || 'drift_detected',
-          message: posture.driftsDetected.map((d) => `${d.type}: ${d.details}`).join(' | ') || 'Posture anomaly reported'
+          severity: (posture.auditChainIntegrity?.valid === false || posture.lockdownActive) ? 'critical' : (posture.status === 'healed' ? 'info' : 'warning'),
+          category: posture.lockdownActive ? 'lockdown' : 'posture',
+          action: posture.lockdownActive ? 'lockdown_active' : (posture.status || 'drift_detected'),
+          message: posture.driftsDetected.map((d) => `${d.type}: ${d.details}`).join(' | ') || (posture.lockdownActive ? 'Zero-Trust Endpoint Lockdown active' : 'Posture anomaly reported')
         });
       }
     } else if (ev.event || ev.action) {
@@ -253,7 +255,7 @@ export function createFleetConsoleServer(options = {}) {
       state.alerts.unshift({
         timestamp,
         endpointId: `${extId}@${hostName}`,
-        severity: (ev.event?.risk_score >= 80 || cat === 'formDlp' || cat === 'phishing') ? 'high' : 'info',
+        severity: cat === 'lockdown' ? 'critical' : ((ev.event?.risk_score >= 80 || cat === 'formDlp' || cat === 'phishing') ? 'high' : 'info'),
         category: cat,
         action: act,
         message: ev.message || ev.details || `${cat}:${act}`
@@ -330,6 +332,7 @@ export function createFleetConsoleServer(options = {}) {
           healthy: endpoints.filter((e) => e.status === 'healthy' && e.auditChainValid).length,
           healed: endpoints.filter((e) => e.status === 'healed').length,
           drifted: endpoints.filter((e) => e.status === 'drift_detected').length,
+          lockedDown: endpoints.filter((e) => e.lockdownActive).length,
           tamperedAuditChains: endpoints.filter((e) => !e.auditChainValid).length
         },
         endpoints,
