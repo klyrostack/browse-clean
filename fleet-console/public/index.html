@@ -40,6 +40,10 @@
         <span class="kpi-val danger" id="kpiTampered">0</span>
         <span class="kpi-lbl">Audit Integrity Alerts</span>
       </div>
+      <div class="kpi-card">
+        <span class="kpi-val danger" id="kpiLockedDown">0</span>
+        <span class="kpi-lbl">Locked Down</span>
+      </div>
     </section>
 
     <section class="panel">
@@ -57,6 +61,8 @@
               <th>DNR Rules</th>
               <th>WebRTC Socket</th>
               <th>PAM Lock</th>
+              <th>Lockdown</th>
+              <th>Risk</th>
               <th>Audit Chain</th>
               <th>Last Seen</th>
             </tr>
@@ -85,6 +91,7 @@
         <div class="policy-actions">
           <input type="text" id="policyNoteInput" placeholder="Release note (e.g. Q4 Shadow-AI hardening)">
           <button type="button" id="publishPolicyBtn" class="btn btn-primary">Sign &amp; Publish Policy</button>
+          <button type="button" id="publishLockdownBtn" class="btn btn-secondary">Push Emergency Lockdown</button>
           <button type="button" id="downloadSignedPolicyBtn" class="btn btn-secondary">Download Signed Snapshot</button>
         </div>
         <div id="publishStatusBox" class="status-banner" hidden></div>
