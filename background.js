@@ -36,6 +36,8 @@ const DEFAULT_SETTINGS = {
   postureHeartbeatMinutes: 15,
   autoHealDrift: true,
   streamPostureToSiem: true,
+  strictLockdownMode: false,
+  autoLockdownOnCriticalThreat: false,
   webAuthnAdminLock: false,
   declarativeSupplyChain: true,
   dynamicCspHardening: true,
@@ -101,6 +103,7 @@ const FLEET_POLICY_ALLOWED_KEYS = [
   'uploadPasteDlp', 'dlpEnforcementMode', 'dlpCustomPatterns',
   'siemForwarding', 'siemEndpoint', 'siemFormat', 'siemBatchSize',
   'postureMonitoring', 'postureHeartbeatMinutes', 'autoHealDrift', 'streamPostureToSiem',
+  'strictLockdownMode', 'autoLockdownOnCriticalThreat',
   'webAuthnAdminLock', 'declarativeSupplyChain', 'dynamicCspHardening', 'cspMode',
   'stripCrossSiteHeaders', 'referrerSanitizeMode',
   'blockedScriptDomains', 'blockedNavigationDomains', 'cspExemptDomains', 'whitelistedDomains'
@@ -153,8 +156,27 @@ function sanitizeRemoteFleetPolicy(rawPolicy) {
   return clean;
 }
 
+const LOCKDOWN_HARDENED_POLICY = {
+  blockSessionSpies: true,
+  auditLogging: true,
+  antiTamperDlp: true,
+  blockWebRtcLeak: true,
+  webRtcPolicyMode: 'disable_non_proxied_udp',
+  blockPhishingSpoofs: true,
+  clipboardDlp: true,
+  uploadPasteDlp: true,
+  dlpEnforcementMode: 'block',
+  postureMonitoring: true,
+  autoHealDrift: true,
+  declarativeSupplyChain: true,
+  dynamicCspHardening: true,
+  cspMode: 'strict',
+  stripCrossSiteHeaders: true,
+  referrerSanitizeMode: 'strict_all_strip'
+};
+
 function resolveEffectiveSettings(callback) {
-  chrome.storage.local.get(['settings', 'fleetPolicySnapshot'], (localRes) => {
+  chrome.storage.local.get(['settings', 'fleetPolicySnapshot', 'autoLockdownState'], (localRes) => {
     const local = Object.assign({}, DEFAULT_SETTINGS, localRes.settings || {});
     const applyLayering = (managedSettings, isManaged) => {
       const baseWithManagedPrecheck = Object.assign({}, local, managedSettings || {});
@@ -192,12 +214,30 @@ function resolveEffectiveSettings(callback) {
         }
       });
 
+      const autoState = localRes.autoLockdownState || null;
+      const autoActive = !!(autoState && autoState.active);
+      const lockdownActive = !!(effective.strictLockdownMode || autoActive);
+      let lockdownLockedKeys = [];
+      if (lockdownActive) {
+        Object.assign(effective, LOCKDOWN_HARDENED_POLICY, { strictLockdownMode: true });
+        lockdownLockedKeys = [...Object.keys(LOCKDOWN_HARDENED_POLICY), 'whitelistedDomains'];
+      }
+
       const managedLocked = isManaged
         ? (Array.isArray(managedSettings.forcedLockedSettings) ? managedSettings.forcedLockedSettings : Object.keys(managedSettings))
         : [];
-      const lockedKeys = Array.from(new Set([...managedLocked, ...fleetKeys]));
+      const lockedKeys = Array.from(new Set([...managedLocked, ...fleetKeys, ...lockdownLockedKeys]));
 
-      callback(effective, lockedKeys, isManaged, managedSettings || {}, fleetKeys);
+      const lockdownInfo = {
+        active: lockdownActive,
+        source: autoActive
+          ? (autoState.triggerType || 'auto_quarantine')
+          : (lockdownActive ? ((isManaged && managedSettings && managedSettings.strictLockdownMode) ? 'managed_policy' : 'policy_setting') : 'inactive'),
+        reason: (autoState && autoState.reason) || (lockdownActive ? 'Strict Zero-Trust Lockdown active' : ''),
+        triggeredAt: (autoState && autoState.triggeredAt) || null
+      };
+
+      callback(effective, lockedKeys, isManaged, managedSettings || {}, fleetKeys, lockdownInfo);
     };
 
     if (chrome.storage && chrome.storage.managed) {
@@ -615,7 +655,7 @@ if (chrome.storage && chrome.storage.onChanged) {
         inMemoryAttestationKeypair = null;
         idbClearKeypair();
       }
-      if (changes.settings || changes.fleetPolicySnapshot) {
+      if (changes.settings || changes.fleetPolicySnapshot || changes.autoLockdownState) {
         if (changes.settings && !changes.settings.newValue) {
           lastDnrPolicySignature = null;
         }
@@ -1089,14 +1129,18 @@ const SIEM_NAME_MAP = {
   adminAuth: 'Zero-Trust WebAuthn Admin Authentication',
   supplyChain: 'Declarative Supply-Chain Shield',
   posture: 'Endpoint Posture & Policy Drift Monitor',
+  policySync: 'Signed Fleet Policy Verification',
+  lockdown: 'Zero-Trust Endpoint Lockdown Shield',
   general: 'Security Shield Intervention'
 };
 
 const SIEM_SEVERITY_MAP = {
+  lockdown: 10,
   phishing: 9,
   formDlp: 8,
   antiTamper: 7,
   adminAuth: 8,
+  policySync: 6,
   supplyChain: 7,
   webRtc: 6,
   posture: 5,
@@ -1108,6 +1152,7 @@ const SIEM_SEVERITY_MAP = {
 
 function formatAsEcs(entry) {
   const categoryMap = {
+    lockdown: { category: ['host', 'intrusion_detection'], type: ['denied', 'change'], risk: 95, severity: 5 },
     antiTamper: { category: ['host', 'security'], type: ['tampering', 'denied'], risk: 80, severity: 4 },
     formDlp: { category: ['data', 'security'], type: ['exfiltration', 'denied'], risk: 90, severity: 5 },
     webRtc: { category: ['network', 'security'], type: ['connection', 'denied'], risk: 75, severity: 3 },
@@ -1116,6 +1161,7 @@ function formatAsEcs(entry) {
     sessionReplay: { category: ['data', 'security'], type: ['exfiltration', 'denied'], risk: 65, severity: 3 },
     contentFilter: { category: ['configuration'], type: ['change'], risk: 20, severity: 1 },
     adminAuth: { category: ['authentication', 'iam'], type: ['access', 'allowed'], risk: 85, severity: 4 },
+    policySync: { category: ['configuration', 'iam'], type: ['change'], risk: 55, severity: 3 },
     supplyChain: { category: ['network', 'security'], type: ['protocol', 'denied'], risk: 80, severity: 4 },
     posture: { category: ['configuration', 'host'], type: ['info'], risk: 25, severity: 2 },
     general: { category: ['configuration'], type: ['info'], risk: 10, severity: 1 }
@@ -1210,12 +1256,14 @@ function formatBatchAsCef(entries) {
 
 function formatAsRfc5424(entry) {
   const priMap = {
+    lockdown: 82,      // authpriv (10) * 8 + Critical (2)
     phishing: 83,      // authpriv (10) * 8 + Error (3)
     formDlp: 83,       // authpriv (10) * 8 + Error (3)
     adminAuth: 83,     // authpriv (10) * 8 + Error (3)
     antiTamper: 84,    // authpriv (10) * 8 + Warning (4)
     supplyChain: 84,   // authpriv (10) * 8 + Warning (4)
     webRtc: 84,        // authpriv (10) * 8 + Warning (4)
+    policySync: 85,    // authpriv (10) * 8 + Notice (5)
     posture: 85,       // authpriv (10) * 8 + Notice (5)
     clipboardDlp: 85,  // authpriv (10) * 8 + Notice (5)
     sessionReplay: 85, // authpriv (10) * 8 + Notice (5)
@@ -1457,10 +1505,10 @@ function getWebRtcSocketStateAsync() {
 function runPostureHeartbeat(options) {
   const opts = options || {};
   return new Promise((resolve) => {
-    resolveEffectiveSettings(async (effective, lockedKeys, isManaged, managedSettings) => {
+    resolveEffectiveSettings(async (effective, lockedKeys, isManaged, managedSettings, _fleetKeys, lockdownInfo) => {
       const timestamp = new Date().toISOString();
       const localData = await new Promise((r) => {
-        chrome.storage.local.get(['settings', 'auditLog', 'webAuthnCredential', 'pamPassphraseHash', 'postureStats'], r);
+        chrome.storage.local.get(['settings', 'auditLog', 'webAuthnCredential', 'pamPassphraseHash', 'postureStats', 'autoLockdownState'], r);
       });
 
       const rawLocalSettings = localData.settings || {};
@@ -1560,6 +1608,28 @@ function runPostureHeartbeat(options) {
         }
       }
 
+      let postureLockdownActive = !!(lockdownInfo && lockdownInfo.active);
+      if (!auditVerification.valid && effective.autoLockdownOnCriticalThreat && !(localData.autoLockdownState && localData.autoLockdownState.active)) {
+        const autoState = {
+          active: true,
+          triggerType: 'audit_chain_integrity_compromised',
+          reason: auditVerification.reason || 'Hash chain integrity verification failed',
+          triggeredAt: timestamp
+        };
+        await new Promise((r) => chrome.storage.local.set({ autoLockdownState: autoState }, r));
+        const hardenedEffective = Object.assign({}, effective, LOCKDOWN_HARDENED_POLICY, { strictLockdownMode: true });
+        syncWebRtcHandlingPolicy(true, LOCKDOWN_HARDENED_POLICY.webRtcPolicyMode);
+        syncDeclarativeSupplyChainRules(hardenedEffective, hardenedEffective.whitelistedDomains, true);
+        await dnrSyncQueue;
+        postureLockdownActive = true;
+        appendAuditLogEntry({
+          domain: 'browseclean.endpoint',
+          category: 'lockdown',
+          action: 'auto_lockdown_engaged',
+          details: `Auto-Lockdown engaged due to critical integrity breach: ${autoState.reason}`
+        });
+      }
+
       if (driftsDetected.length > 0) {
         appendAuditLogEntry({
           domain: 'browseclean.endpoint',
@@ -1569,22 +1639,38 @@ function runPostureHeartbeat(options) {
         });
       }
 
-      const finalDnrInfo = (driftsHealed.includes('dnr_rule_drift')) ? await getDnrRulesAsync() : dnrInfo;
+      const finalDnrInfo = (driftsHealed.includes('dnr_rule_drift') || postureLockdownActive) ? await getDnrRulesAsync() : dnrInfo;
+      const finalExpectedDnrCount = postureLockdownActive
+        ? computeExpectedDnrRuleIds(Object.assign({}, effective, LOCKDOWN_HARDENED_POLICY, { strictLockdownMode: true })).length
+        : expectedDnrIds.length;
       const finalStatus = driftsDetected.length === 0
         ? 'healthy'
         : (driftsHealed.length === driftsDetected.length ? 'healed' : 'drift_detected');
+
+      let riskScore = 0;
+      if (!auditVerification.valid) riskScore += 45;
+      driftsDetected.forEach((d) => {
+        if (d.type === 'audit_chain_integrity_compromised') return;
+        riskScore += driftsHealed.includes(d.type) ? 10 : 25;
+      });
+      if (!pamStatus.enabled) riskScore += 10;
+      riskScore = Math.max(0, Math.min(100, riskScore));
 
       const postureReport = {
         timestamp: timestamp,
         extensionId: chrome.runtime.id,
         extensionVersion: (chrome.runtime && chrome.runtime.getManifest) ? chrome.runtime.getManifest().version : '1.1.0',
         status: finalStatus,
+        riskScore: riskScore,
+        lockdownActive: postureLockdownActive,
         isManaged: !!isManaged,
         policyHash: policyHash,
         dnrRuleCount: finalDnrInfo.rules.length,
-        expectedDnrRuleCount: expectedDnrIds.length,
-        webRtcSocketPolicy: driftsHealed.includes('webrtc_socket_drift') ? expectedWebRtc : rtcState.value,
-        expectedWebRtcPolicy: expectedWebRtc,
+        expectedDnrRuleCount: finalExpectedDnrCount,
+        webRtcSocketPolicy: postureLockdownActive
+          ? LOCKDOWN_HARDENED_POLICY.webRtcPolicyMode
+          : (driftsHealed.includes('webrtc_socket_drift') ? expectedWebRtc : rtcState.value),
+        expectedWebRtcPolicy: postureLockdownActive ? LOCKDOWN_HARDENED_POLICY.webRtcPolicyMode : expectedWebRtc,
         pamLockStatus: pamStatus,
         auditChainIntegrity: {
           valid: auditVerification.valid,
@@ -1909,8 +1995,80 @@ function appendAuditLogEntry(entry, callback) {
 // Telemetry, Audit Logging & Badge Synchronization
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.action === 'getEffectiveSettings') {
-    resolveEffectiveSettings((settings, lockedKeys, isManaged, managedSettings, fleetKeys) => {
-      sendResponse({ settings, lockedKeys, isManaged, managedSettings: managedSettings || {}, fleetKeys: fleetKeys || [] });
+    resolveEffectiveSettings((settings, lockedKeys, isManaged, managedSettings, fleetKeys, lockdownInfo) => {
+      sendResponse({
+        settings,
+        lockedKeys,
+        isManaged,
+        managedSettings: managedSettings || {},
+        fleetKeys: fleetKeys || [],
+        lockdown: lockdownInfo || { active: false, source: 'inactive', reason: '', triggeredAt: null }
+      });
+    });
+    return true;
+  }
+
+  if (message.action === 'getAuditFeed') {
+    const rawCat = typeof message.category === 'string' ? message.category.trim() : 'all';
+    const rawLimit = parseInt(message.limit, 10);
+    const limit = Math.max(1, Math.min(200, Number.isFinite(rawLimit) ? rawLimit : 40));
+    chrome.storage.local.get(['auditLog'], (res) => {
+      const log = Array.isArray(res.auditLog) ? res.auditLog : [];
+      const filtered = (!rawCat || rawCat === 'all')
+        ? log
+        : log.filter((entry) => {
+            const normCat = normalizeSiemCategory(entry && entry.category);
+            return normCat === rawCat || (entry && entry.category === rawCat);
+          });
+      sendResponse({
+        totalCount: log.length,
+        filteredCount: filtered.length,
+        events: filtered.slice(0, limit).map((e) => ({
+          id: e.id || '',
+          sequence: e.sequence || 0,
+          timestamp: e.timestamp || '',
+          domain: e.domain || '',
+          category: normalizeSiemCategory(e.category),
+          action: e.action || '',
+          details: e.details || '',
+          entryHash: e.entryHash || ''
+        }))
+      });
+    });
+    return true;
+  }
+
+  if (message.action === 'setEndpointLockdown') {
+    const nextActive = !!message.active;
+    const reason = typeof message.reason === 'string' && message.reason.trim()
+      ? message.reason.trim()
+      : (nextActive ? 'Manual SOC Zero-Trust Lockdown engaged' : 'Lockdown released by authorized administrator');
+    resolveEffectiveSettings((_effective, _lockedKeys, isManaged, managedSettings) => {
+      if (!nextActive && isManaged && managedSettings && managedSettings.strictLockdownMode === true) {
+        sendResponse({ success: false, error: 'Cannot release Lockdown while strictLockdownMode is enforced via Enterprise GPO/MDM.' });
+        return;
+      }
+      chrome.storage.local.get(['settings'], (res) => {
+        const updatedSettings = Object.assign({}, DEFAULT_SETTINGS, res.settings || {}, { strictLockdownMode: nextActive });
+        const nextAutoState = nextActive
+          ? { active: true, triggerType: 'manual_soc', reason, triggeredAt: new Date().toISOString() }
+          : { active: false, triggerType: 'inactive', reason: '', triggeredAt: null };
+        chrome.storage.local.set({ settings: updatedSettings, autoLockdownState: nextAutoState }, () => {
+          appendAuditLogEntry({
+            domain: 'browseclean.endpoint',
+            category: 'lockdown',
+            action: nextActive ? 'lockdown_engaged' : 'lockdown_released',
+            details: reason
+          }, () => {
+            resolveEffectiveSettings((eff, lk, mg, _mgSet, _fk, lckInfo) => {
+              syncWebRtcHandlingPolicy(!!eff.blockWebRtcLeak, eff.webRtcPolicyMode);
+              syncDeclarativeSupplyChainRules(eff, eff.whitelistedDomains, true);
+              broadcastPolicyToTabs(eff, lk, mg);
+              sendResponse({ success: true, lockdown: lckInfo, settings: eff });
+            });
+          });
+        });
+      });
     });
     return true;
   }
@@ -2114,8 +2272,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         'blockWebRtcLeak', 'webRtcPolicyMode', 'blockPhishingSpoofs', 'clipboardDlp',
         'siemForwarding', 'siemEndpoint', 'siemAuthHeader', 'siemFormat', 'siemBatchSize',
         'postureMonitoring', 'postureHeartbeatMinutes', 'autoHealDrift', 'streamPostureToSiem',
+        'strictLockdownMode', 'autoLockdownOnCriticalThreat',
         'webAuthnAdminLock', 'declarativeSupplyChain', 'dynamicCspHardening', 'cspMode',
         'stripCrossSiteHeaders', 'referrerSanitizeMode',
+        'fleetPolicySync', 'fleetPolicyUrl', 'fleetPolicyPublicKeyJwk', 'fleetPolicySyncMinutes',
         'blockedScriptDomains', 'blockedNavigationDomains', 'cspExemptDomains',
         'uploadPasteDlp', 'dlpEnforcementMode', 'dlpCustomPatterns'
       ];
@@ -2418,7 +2578,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.action === 'generateSanitizedSupportBundle') {
-    resolveEffectiveSettings((settings, lockedKeys, isManaged) => {
+    resolveEffectiveSettings((settings, lockedKeys, isManaged, _managedSettings, _fleetKeys, lockdownInfo) => {
       chrome.storage.local.get(
         ['auditLog', 'stats', 'lastPostureReport', 'postureStats', 'attestationPublicMeta', 'webAuthnCredential', 'pamPassphraseHash', 'siemPendingQueue', 'fleetSyncState'],
         async (res) => {
@@ -2518,6 +2678,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                   enabled: !!settings.fleetPolicySync,
                   state: res.fleetSyncState || null
                 },
+                lockdown: lockdownInfo || { active: false, source: 'inactive', reason: '' },
                 auditChainSummary: {
                   totalBlocks: auditLog.length,
                   valid: auditVerification.valid,
