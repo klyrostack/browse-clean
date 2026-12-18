@@ -37,6 +37,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   const toggleCspHardening = document.getElementById('toggleCspHardening');
   const toggleHeaderSanitization = document.getElementById('toggleHeaderSanitization');
   const enterpriseBanner = document.getElementById('enterpriseBanner');
+  const lockdownBanner = document.getElementById('lockdownBanner');
+  const lockdownBannerText = document.getElementById('lockdownBannerText');
 
   const PAM_PROTECTED_KEYS = new Set([
     'blockSessionSpies',
@@ -107,6 +109,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     cspMode: 'standard',
     stripCrossSiteHeaders: true,
     referrerSanitizeMode: 'cross_origin_strip',
+    strictLockdownMode: false,
+    autoLockdownOnCriticalThreat: false,
     webAuthnAdminLock: false,
     whitelistedDomains: [],
     customSelectors: []
@@ -136,15 +140,26 @@ document.addEventListener('DOMContentLoaded', async () => {
   chrome.runtime.sendMessage({ action: 'getEffectiveSettings' }, (effectiveRes) => {
     let lockedKeys = [];
     let isManaged = false;
+    let lockdownInfo = { active: false };
 
     if (effectiveRes && effectiveRes.settings) {
       activeSettings = Object.assign(activeSettings, effectiveRes.settings);
       lockedKeys = effectiveRes.lockedKeys || [];
       isManaged = !!effectiveRes.isManaged;
+      lockdownInfo = effectiveRes.lockdown || { active: !!activeSettings.strictLockdownMode };
     }
 
     if (isManaged && enterpriseBanner) {
       enterpriseBanner.style.display = 'flex';
+    }
+
+    if (lockdownInfo && lockdownInfo.active && lockdownBanner) {
+      lockdownBanner.style.display = 'flex';
+      if (lockdownBannerText) {
+        lockdownBannerText.textContent = lockdownInfo.source === 'audit_chain_integrity_compromised'
+          ? 'Auto-Quarantine Lockdown Active'
+          : 'Zero-Trust Lockdown Enforced';
+      }
     }
 
     Object.keys(toggleMap).forEach(key => {
