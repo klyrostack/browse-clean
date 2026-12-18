@@ -8,6 +8,7 @@
   const kpiHealed = document.getElementById('kpiHealed');
   const kpiDrifted = document.getElementById('kpiDrifted');
   const kpiTampered = document.getElementById('kpiTampered');
+  const kpiLockedDown = document.getElementById('kpiLockedDown');
   const lastUpdatedLabel = document.getElementById('lastUpdatedLabel');
   const endpointsTbody = document.getElementById('endpointsTbody');
   const alertsList = document.getElementById('alertsList');
@@ -18,6 +19,7 @@
   const policyJsonEditor = document.getElementById('policyJsonEditor');
   const policyNoteInput = document.getElementById('policyNoteInput');
   const publishPolicyBtn = document.getElementById('publishPolicyBtn');
+  const publishLockdownBtn = document.getElementById('publishLockdownBtn');
   const downloadSignedPolicyBtn = document.getElementById('downloadSignedPolicyBtn');
   const publishStatusBox = document.getElementById('publishStatusBox');
 
@@ -29,7 +31,7 @@
     if (!endpoints || endpoints.length === 0) {
       const tr = document.createElement('tr');
       const td = document.createElement('td');
-      td.colSpan = 8;
+      td.colSpan = 10;
       td.className = 'muted';
       td.textContent = 'No endpoints have streamed posture heartbeats yet.';
       tr.appendChild(td);
@@ -46,6 +48,8 @@
         `${ep.dnrRuleCount ?? 0}/${ep.expectedDnrRuleCount ?? 0}`,
         ep.webRtcSocketPolicy || 'unknown',
         ep.pamEnabled ? 'Enabled' : 'Disabled',
+        ep.lockdownActive ? 'LOCKDOWN' : 'Standard',
+        String(ep.riskScore ?? 0),
         ep.auditChainValid ? `Valid (${ep.auditChainLength ?? 0})` : 'Compromised',
         ep.lastSeenAt || ''
       ];
@@ -56,6 +60,12 @@
           td.className = ep.status === 'healthy' ? 'ok' : (ep.status === 'healed' ? 'info' : 'danger');
         }
         if (idx === 6) {
+          td.className = ep.lockdownActive ? 'danger' : 'ok';
+        }
+        if (idx === 7) {
+          td.className = (ep.riskScore ?? 0) >= 40 ? 'danger' : ((ep.riskScore ?? 0) > 0 ? 'warn' : 'ok');
+        }
+        if (idx === 8) {
           td.className = ep.auditChainValid ? 'ok' : 'danger';
         }
         tr.appendChild(td);
@@ -146,6 +156,9 @@
       kpiHealed.textContent = String(data.counts?.healed ?? 0);
       kpiDrifted.textContent = String(data.counts?.drifted ?? 0);
       kpiTampered.textContent = String(data.counts?.tamperedAuditChains ?? 0);
+      if (kpiLockedDown) {
+        kpiLockedDown.textContent = String(data.counts?.lockedDown ?? 0);
+      }
       lastUpdatedLabel.textContent = `Updated ${new Date().toLocaleTimeString()}`;
 
       renderEndpoints(data.endpoints);
@@ -212,6 +225,53 @@
       publishStatusBox.textContent = `Publish error: ${err.message}`;
     }
   });
+
+  if (publishLockdownBtn) {
+    publishLockdownBtn.addEventListener('click', async () => {
+      publishStatusBox.hidden = false;
+      try {
+        let basePolicy = {};
+        try {
+          basePolicy = JSON.parse(policyJsonEditor.value || '{}');
+        } catch {
+          basePolicy = {};
+        }
+        const lockdownPolicy = Object.assign({}, basePolicy, {
+          strictLockdownMode: true,
+          webRtcPolicyMode: 'disable_non_proxied_udp',
+          cspMode: 'strict',
+          referrerSanitizeMode: 'strict_all_strip',
+          dlpEnforcementMode: 'block'
+        });
+        const headers = { 'Content-Type': 'application/json' };
+        const token = tokenInput.value.trim();
+        if (token) headers.Authorization = `Bearer ${token}`;
+
+        const res = await fetch('/api/v1/policy', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            policy: lockdownPolicy,
+            note: policyNoteInput.value.trim() || 'Emergency Zero-Trust Fleet Lockdown'
+          })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          publishStatusBox.className = 'status-banner danger';
+          publishStatusBox.textContent = data.error || `HTTP ${res.status}`;
+          return;
+        }
+        delete policyJsonEditor.dataset.dirty;
+        renderPolicyPanel(data, currentPublicKeyInfo, null);
+        refreshSummary();
+        publishStatusBox.className = 'status-banner ok';
+        publishStatusBox.textContent = `Published ECDSA-signed Lockdown policy (${(data.policyHash || '').slice(0, 16)}...)`;
+      } catch (err) {
+        publishStatusBox.className = 'status-banner danger';
+        publishStatusBox.textContent = `Lockdown publish error: ${err.message}`;
+      }
+    });
+  }
 
   downloadSignedPolicyBtn.addEventListener('click', () => {
     if (!currentSignedPolicy) return;
