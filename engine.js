@@ -1885,6 +1885,10 @@
 
   function enforcePhishingDefense() {
     if (!config.blockPhishingSpoofs) return;
+    if (config.strictLockdownMode) {
+      const existingBypass = document.getElementById('bc-barrier-bypass-btn');
+      if (existingBypass) existingBypass.remove();
+    }
     const spoof = detectPhishingSpoof(currentHostname);
     if (spoof) {
       renderSecurityBarrier(spoof);
