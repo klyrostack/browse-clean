@@ -518,9 +518,10 @@
         }
       }
     }
-    if (typeof TextDecoder === 'function' && (body instanceof ArrayBuffer || (typeof ArrayBuffer !== 'undefined' && ArrayBuffer.isView(body)))) {
+    const tagStr = Object.prototype.toString.call(body);
+    if (typeof TextDecoder === 'function' && (tagStr === '[object ArrayBuffer]' || (typeof ArrayBuffer !== 'undefined' && ArrayBuffer.isView(body)))) {
       try {
-        const view = body instanceof ArrayBuffer
+        const view = tagStr === '[object ArrayBuffer]'
           ? new Uint8Array(body, 0, Math.min(body.byteLength, 524288))
           : new Uint8Array(body.buffer, body.byteOffset, Math.min(body.byteLength, 524288));
         return scanTextForSecrets(new TextDecoder('utf-8', { fatal: false }).decode(view));
@@ -675,6 +676,7 @@
         applyAntiTamper();
         applySessionSpyStubs();
         installWebRtcShield();
+        installNetworkExfiltrationGuard();
       }
     } catch (err) {}
   });
