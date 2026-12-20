@@ -109,6 +109,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     cspMode: 'standard',
     stripCrossSiteHeaders: true,
     referrerSanitizeMode: 'cross_origin_strip',
+    blockRiskyDownloads: false,
+    riskyDownloadExtensions: [],
     strictLockdownMode: false,
     autoLockdownOnCriticalThreat: false,
     webAuthnAdminLock: false,
@@ -181,7 +183,11 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
     });
 
-    const isWhitelisted = activeSettings.whitelistedDomains && activeSettings.whitelistedDomains.includes(activeHostname);
+    const isWhitelisted = Array.isArray(activeSettings.whitelistedDomains) && activeSettings.whitelistedDomains.some((d) => {
+      if (typeof d !== 'string') return false;
+      const clean = d.trim().toLowerCase();
+      return clean && (activeHostname === clean || activeHostname.endsWith('.' + clean));
+    });
     siteToggle.checked = !isWhitelisted;
     renderStatusBadge(!isWhitelisted);
 
@@ -228,12 +234,21 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   }
 
-  function persistSettings() {
-    chrome.storage.local.set({ settings: activeSettings });
+  function persistSettings(patch) {
+    chrome.storage.local.get(['settings'], (res) => {
+      const existing = Object.assign({}, (res && res.settings) ? res.settings : {});
+      if (patch && typeof patch === 'object') {
+        Object.assign(existing, patch);
+      }
+      chrome.storage.local.set({ settings: existing });
+    });
     if (activeTab && activeTab.id) {
+      const tabSafeSettings = Object.assign({}, activeSettings);
+      delete tabSafeSettings.siemAuthHeader;
+      delete tabSafeSettings.fleetPolicyPublicKeyJwk;
       chrome.tabs.sendMessage(activeTab.id, {
         action: 'updateSettings',
-        settings: activeSettings
+        settings: tabSafeSettings
       }, (res) => {
         if (!chrome.runtime.lastError && res) {
           renderStatusBadge(res.enabled);
@@ -259,7 +274,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
     }
 
-    persistSettings();
+    persistSettings({ whitelistedDomains: activeSettings.whitelistedDomains.slice() });
   });
 
   // Module switches
@@ -268,7 +283,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (!el) return;
     el.addEventListener('change', () => {
       activeSettings[key] = el.checked;
-      persistSettings();
+      persistSettings({ [key]: activeSettings[key] });
     });
   });
 
