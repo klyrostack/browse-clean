@@ -518,6 +518,37 @@
         }
       }
     }
+    if (typeof TextDecoder === 'function' && (body instanceof ArrayBuffer || (typeof ArrayBuffer !== 'undefined' && ArrayBuffer.isView(body)))) {
+      try {
+        const view = body instanceof ArrayBuffer
+          ? new Uint8Array(body, 0, Math.min(body.byteLength, 524288))
+          : new Uint8Array(body.buffer, body.byteOffset, Math.min(body.byteLength, 524288));
+        return scanTextForSecrets(new TextDecoder('utf-8', { fatal: false }).decode(view));
+      } catch (e) {}
+    }
+    if (typeof Blob !== 'undefined' && body instanceof Blob && typeof body.name === 'string' && HIGH_RISK_FILENAME_REGEX.test(body.name)) {
+      return `High-Risk Credential File (${body.name})`;
+    }
+    return null;
+  }
+
+  async function inspectAsyncFetchPayload(input, init) {
+    if (init && init.body !== undefined && init.body !== null) {
+      if (typeof Blob !== 'undefined' && init.body instanceof Blob && init.body.size <= 5 * 1024 * 1024 && typeof init.body.slice === 'function') {
+        const chunkText = await init.body.slice(0, 524288).text();
+        return scanTextForSecrets(chunkText);
+      }
+      return null;
+    }
+    if (typeof Request !== 'undefined' && input instanceof Request && (!init || init.body === undefined)) {
+      try {
+        const cloned = input.clone();
+        const bodyText = await cloned.text();
+        return scanTextForSecrets(bodyText);
+      } catch (e) {
+        return null;
+      }
+    }
     return null;
   }
 
@@ -556,13 +587,27 @@
     if (typeof window.fetch === 'function') {
       const origFetch = window.fetch;
       window.fetch = function (input, init) {
+        const callArgs = arguments;
         if (state.active && state.uploadPasteDlp && !isHostWhitelisted()) {
           const urlStr = typeof input === 'string' ? input : (input && input.url ? input.url : '');
           const body = (init && init.body !== undefined) ? init.body : null;
-          if (body && isCrossOriginOrRemoteTarget(urlStr)) {
-            const matchLabel = inspectBodySync(body);
-            if (matchLabel && notifyDlpExfiltration('network_fetch', matchLabel, urlStr)) {
-              return Promise.reject(new TypeError(`BrowseClean DLP blocked outbound fetch containing ${matchLabel}`));
+          if (isCrossOriginOrRemoteTarget(urlStr)) {
+            if (body) {
+              const matchLabel = inspectBodySync(body);
+              if (matchLabel && notifyDlpExfiltration('network_fetch', matchLabel, urlStr)) {
+                return Promise.reject(new TypeError(`BrowseClean DLP blocked outbound fetch containing ${matchLabel}`));
+              }
+            }
+            const needsAsyncInspect =
+              (typeof Blob !== 'undefined' && body instanceof Blob) ||
+              (typeof Request !== 'undefined' && input instanceof Request && (!init || init.body === undefined) && input.body !== null);
+            if (needsAsyncInspect) {
+              return inspectAsyncFetchPayload(input, init).then((asyncMatch) => {
+                if (asyncMatch && notifyDlpExfiltration('network_fetch', asyncMatch, urlStr)) {
+                  throw new TypeError(`BrowseClean DLP blocked outbound fetch containing ${asyncMatch}`);
+                }
+                return origFetch.apply(window, callArgs);
+              });
             }
           }
         }
@@ -613,6 +658,19 @@
       const parsed = typeof e.detail === 'string' ? JSON.parse(e.detail) : e.detail;
       if (!parsed || typeof parsed !== 'object') return;
       Object.assign(state, parsed);
+      const listedWhitelist = Array.isArray(state.whitelistedDomains) && state.whitelistedDomains.some((d) => {
+        if (typeof d !== 'string') return false;
+        const clean = d.trim().toLowerCase();
+        return clean && (currentHostname === clean || currentHostname.endsWith('.' + clean));
+      });
+      state.active = parsed.active !== undefined ? !!parsed.active && !listedWhitelist : !listedWhitelist;
+      try {
+        if (!state.active) {
+          sessionStorage.setItem('__bc_whitelisted', 'true');
+        } else {
+          sessionStorage.removeItem('__bc_whitelisted');
+        }
+      } catch (err) {}
       if (state.active && !isHostWhitelisted()) {
         applyAntiTamper();
         applySessionSpyStubs();
