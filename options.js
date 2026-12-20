@@ -181,6 +181,12 @@ document.addEventListener('DOMContentLoaded', () => {
   const dlpRegexUl = document.getElementById('dlpRegexUl');
   const dlpRegexAlertBox = document.getElementById('dlpRegexAlertBox');
 
+  const optRiskyDownloads = document.getElementById('opt-risky-downloads');
+  const riskyExtInput = document.getElementById('riskyExtInput');
+  const addRiskyExtBtn = document.getElementById('addRiskyExtBtn');
+  const riskyExtUl = document.getElementById('riskyExtUl');
+  const riskyDownloadAlertBox = document.getElementById('riskyDownloadAlertBox');
+
   const webauthnSupportVal = document.getElementById('webauthnSupportVal');
   const webauthnEnrolledVal = document.getElementById('webauthnEnrolledVal');
   const webauthnSessionVal = document.getElementById('webauthnSessionVal');
@@ -223,6 +229,7 @@ document.addEventListener('DOMContentLoaded', () => {
     declarativeSupplyChain: optDeclarativeSupplyChain,
     dynamicCspHardening: optCspHardening,
     stripCrossSiteHeaders: optHeaderSanitization,
+    blockRiskyDownloads: optRiskyDownloads,
     postureMonitoring: optPostureMonitoring,
     autoHealDrift: optAutoHealDrift,
     streamPostureToSiem: optStreamPostureSiem,
@@ -246,6 +253,7 @@ document.addEventListener('DOMContentLoaded', () => {
     'declarativeSupplyChain',
     'dynamicCspHardening',
     'stripCrossSiteHeaders',
+    'blockRiskyDownloads',
     'postureMonitoring',
     'autoHealDrift',
     'strictLockdownMode',
@@ -266,6 +274,7 @@ document.addEventListener('DOMContentLoaded', () => {
     'strictLockdownMode', 'autoLockdownOnCriticalThreat',
     'webAuthnAdminLock', 'declarativeSupplyChain', 'dynamicCspHardening', 'cspMode',
     'stripCrossSiteHeaders', 'referrerSanitizeMode',
+    'blockRiskyDownloads', 'riskyDownloadExtensions',
     'fleetPolicySync', 'fleetPolicyUrl', 'fleetPolicyPublicKeyJwk', 'fleetPolicySyncMinutes',
     'blockedScriptDomains', 'blockedNavigationDomains', 'cspExemptDomains'
   ];
@@ -327,6 +336,8 @@ document.addEventListener('DOMContentLoaded', () => {
     cspMode: 'standard',
     stripCrossSiteHeaders: true,
     referrerSanitizeMode: 'cross_origin_strip',
+    blockRiskyDownloads: false,
+    riskyDownloadExtensions: [],
     fleetPolicySync: false,
     fleetPolicyUrl: '',
     fleetPolicyPublicKeyJwk: '',
@@ -377,6 +388,7 @@ document.addEventListener('DOMContentLoaded', () => {
       renderWhitelist();
       renderCustomRules();
       renderCustomDnrLists();
+      renderRiskyExtList();
       renderDlpRegexList();
 
       if (optDlpMode && currentSettings.dlpEnforcementMode) {
@@ -495,7 +507,7 @@ document.addEventListener('DOMContentLoaded', () => {
         );
       } else if (key === 'siemForwarding') {
         loadSiemDiagnostics();
-      } else if (key === 'declarativeSupplyChain' || key === 'dynamicCspHardening' || key === 'stripCrossSiteHeaders') {
+      } else if (key === 'declarativeSupplyChain' || key === 'dynamicCspHardening' || key === 'stripCrossSiteHeaders' || key === 'blockRiskyDownloads') {
         setTimeout(loadDeclarativeDiagnostics, 150);
       } else if (key === 'postureMonitoring' || key === 'autoHealDrift' || key === 'streamPostureToSiem') {
         setTimeout(loadPostureDiagnostics, 150);
@@ -1018,6 +1030,116 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  function showRiskyDownloadAlert(msg, type) {
+    if (!riskyDownloadAlertBox) return;
+    riskyDownloadAlertBox.style.display = 'block';
+    riskyDownloadAlertBox.className = `audit-verify-alert ${type || 'info'}`;
+    riskyDownloadAlertBox.textContent = msg;
+  }
+
+  function renderRiskyExtList() {
+    if (!riskyExtUl) return;
+    riskyExtUl.replaceChildren();
+    const items = Array.isArray(currentSettings.riskyDownloadExtensions) ? currentSettings.riskyDownloadExtensions : [];
+    const managedItems = Array.isArray(managedSettings.riskyDownloadExtensions)
+      ? managedSettings.riskyDownloadExtensions.map(e => String(e || '').trim().toLowerCase().replace(/^\.+/, ''))
+      : [];
+    const keyLocked = lockedKeys.includes('riskyDownloadExtensions');
+
+    if (riskyExtInput) riskyExtInput.disabled = keyLocked;
+    if (addRiskyExtBtn) addRiskyExtBtn.disabled = keyLocked;
+
+    if (!items.length) {
+      const emptyLi = document.createElement('li');
+      emptyLi.className = 'list-item';
+      emptyLi.style.cssText = 'color: var(--text-muted); font-family: inherit;';
+      emptyLi.textContent = 'Default built-in blocklist active (exe, msi, bat, ps1, vbs, sh, dmg, pkg, iso, pem, key, pfx, kdbx).';
+      riskyExtUl.appendChild(emptyLi);
+      return;
+    }
+
+    items.forEach((rawExt) => {
+      const cleanExt = String(rawExt || '').trim().toLowerCase().replace(/^\.+/, '');
+      if (!cleanExt) return;
+      const isManagedEntry = isManaged && (keyLocked || managedItems.includes(cleanExt));
+
+      const li = document.createElement('li');
+      li.className = 'list-item';
+      const span = document.createElement('span');
+      span.textContent = `.${cleanExt}`;
+      li.appendChild(span);
+
+      if (isManagedEntry) {
+        li.classList.add('managed-item');
+        const badge = document.createElement('span');
+        badge.className = 'badge-managed';
+        badge.textContent = 'Enforced';
+        li.appendChild(badge);
+      } else {
+        const delBtn = document.createElement('button');
+        delBtn.className = 'delete-btn';
+        delBtn.title = 'Remove';
+        delBtn.textContent = '×';
+        delBtn.addEventListener('click', async () => {
+          const authorized = await verifyAdminStepUp();
+          if (!authorized) return;
+          currentSettings.riskyDownloadExtensions = (currentSettings.riskyDownloadExtensions || [])
+            .filter(e => String(e || '').trim().toLowerCase().replace(/^\.+/, '') !== cleanExt);
+          saveSettings();
+          renderRiskyExtList();
+          setTimeout(loadDeclarativeDiagnostics, 150);
+        });
+        li.appendChild(delBtn);
+      }
+      riskyExtUl.appendChild(li);
+    });
+  }
+
+  if (addRiskyExtBtn && riskyExtInput) {
+    addRiskyExtBtn.addEventListener('click', async () => {
+      if (lockedKeys.includes('riskyDownloadExtensions')) return;
+      const tokens = riskyExtInput.value.split(/[\s,]+/).filter(Boolean);
+      if (!tokens.length) return;
+
+      const validExts = [];
+      const invalidExts = [];
+      tokens.forEach((t) => {
+        const clean = t.trim().toLowerCase().replace(/^\.+/, '');
+        if (/^[a-z0-9]{1,10}$/.test(clean)) validExts.push(clean);
+        else invalidExts.push(t);
+      });
+
+      if (invalidExts.length) {
+        showRiskyDownloadAlert(`Skipped invalid extension(s): ${invalidExts.join(', ')}`, 'danger');
+      }
+      if (!validExts.length) return;
+
+      const authorized = await verifyAdminStepUp();
+      if (!authorized) return;
+
+      if (!Array.isArray(currentSettings.riskyDownloadExtensions)) {
+        currentSettings.riskyDownloadExtensions = [];
+      }
+      let addedCount = 0;
+      validExts.forEach((ext) => {
+        if (!currentSettings.riskyDownloadExtensions.includes(ext)) {
+          currentSettings.riskyDownloadExtensions.push(ext);
+          addedCount++;
+        }
+      });
+
+      riskyExtInput.value = '';
+      if (addedCount > 0) {
+        saveSettings();
+        renderRiskyExtList();
+        showRiskyDownloadAlert(`Compiled ${addedCount} additional extension(s) into Download Guard DNR rule #2301.`, 'success');
+        setTimeout(loadDeclarativeDiagnostics, 150);
+      } else {
+        showRiskyDownloadAlert('Extension(s) already present in Download Guard list.', 'info');
+      }
+    });
+  }
+
   // Custom Rules Manager
   function renderCustomRules() {
     rulesUl.replaceChildren();
@@ -1510,7 +1632,8 @@ document.addEventListener('DOMContentLoaded', () => {
       blockedScriptDomains: ['telemetry.untrusted-vendor.com'],
       blockedNavigationDomains: ['shadow-ai.example.com'],
       cspExemptDomains: ['legacy-erp.internal'],
-      dlpCustomPatterns: ['CORP-SECRET-[0-9]{6}']
+      dlpCustomPatterns: ['CORP-SECRET-[0-9]{6}'],
+      riskyDownloadExtensions: ['apk', 'jar']
     };
     const enumDefaults = {
       cspMode: 'standard',
