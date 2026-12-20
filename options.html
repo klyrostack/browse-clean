@@ -493,6 +493,7 @@
                   <option value="all">All Categories</option>
                   <option value="lockdown">Lockdown</option>
                   <option value="formDlp">Upload/Paste DLP</option>
+                  <option value="riskyDownload">Risky Downloads</option>
                   <option value="phishing">Phishing Spoofs</option>
                   <option value="policySync">Fleet Policy Sync</option>
                   <option value="posture">Posture &amp; Drift</option>
@@ -1118,6 +1119,35 @@
           </div>
 
           <div id="customDnrAlertBox" class="audit-verify-alert" style="display: none;"></div>
+        </div>
+
+        <div class="pane-header" style="margin-top: 36px;">
+          <h1>Enterprise Executable &amp; Keyfile Download Guard</h1>
+          <p class="subtitle">Blocks risky executable, script installer, and private key downloads (.exe, .msi, .ps1, .pem, .key, .pfx) via Chromium declarativeNetRequest and anchor intercept.</p>
+        </div>
+
+        <div class="card">
+          <div class="row">
+            <div class="row-meta">
+              <span class="row-title">Block High-Risk Executable &amp; Key Downloads</span>
+              <span class="row-desc">Enforces socket-layer DNR rule #2301 and content click guard on non-whitelisted websites (automatically enforced during Lockdown Mode).</span>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="opt-risky-downloads">
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div style="border-top: 1px solid var(--border-subtle); padding-top: 14px;">
+            <span class="row-title">Additional Blocked File Extensions</span>
+            <p class="row-desc" style="margin-bottom: 8px;">Custom file extensions appended to the built-in 17 executable/keyfile types (e.g. <code>apk</code>, <code>jar</code>, <code>vbs</code>).</p>
+            <div class="input-row">
+              <input type="text" id="riskyExtInput" placeholder="e.g. apk, jar, deb">
+              <button id="addRiskyExtBtn" class="btn btn-primary">Add Extension</button>
+            </div>
+            <ul id="riskyExtUl" class="list"></ul>
+          </div>
+          <div id="riskyDownloadAlertBox" class="audit-verify-alert" role="status" aria-live="polite" style="display: none;"></div>
         </div>
 
         <div class="pane-header" style="margin-top: 36px;">
