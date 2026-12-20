@@ -210,6 +210,19 @@
       "type": "string",
       "enum": ["cross_origin_strip", "strict_all_strip"]
     },
+    "blockRiskyDownloads": {
+      "title": "Block High-Risk Executable & Key Downloads",
+      "description": "Enforce socket-layer declarativeNetRequest blocking and anchor intercept for high-risk executables, scripts, installers, and private key files (.exe, .msi, .ps1, .pem, .key, .pfx).",
+      "type": "boolean"
+    },
+    "riskyDownloadExtensions": {
+      "title": "Additional Blocked Download File Extensions",
+      "description": "Custom list of file extensions (e.g. apk, jar, img) appended to the built-in risky executable and keyfile blocklist.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
     "fleetPolicySync": {
       "title": "Enable Zero-Trust Signed Fleet Policy Sync",
       "description": "Enforce periodic HTTPS pulling of ECDSA P-256 signed baseline policies from the Central Fleet Console.",
