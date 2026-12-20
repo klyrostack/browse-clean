@@ -1393,10 +1393,13 @@
     // Create Zapper HUD Banner
     const banner = document.createElement('div');
     banner.id = 'browseclean-zapper-banner';
-    banner.innerHTML = `
-      <span>ZAPPER MODE &mdash; Hover and click any element to remove permanently.</span>
-      <button id="browseclean-zapper-exit">Exit (Esc)</button>
-    `;
+    const bannerText = document.createElement('span');
+    bannerText.textContent = 'ZAPPER MODE \u2014 Hover and click any element to remove permanently.';
+    const exitButton = document.createElement('button');
+    exitButton.id = 'browseclean-zapper-exit';
+    exitButton.textContent = 'Exit (Esc)';
+    banner.appendChild(bannerText);
+    banner.appendChild(exitButton);
     document.documentElement.appendChild(banner);
 
     let currentTarget = null;
