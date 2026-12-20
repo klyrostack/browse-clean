@@ -56,6 +56,9 @@
     uploadPasteDlp: true,
     dlpEnforcementMode: 'block',
     dlpCustomPatterns: [],
+    blockRiskyDownloads: false,
+    riskyDownloadExtensions: [],
+    strictLockdownMode: false,
     whitelistedDomains: [],
     customSelectors: []
   };
@@ -1140,6 +1143,74 @@
     }, true);
   }
 
+  const DEFAULT_RISKY_DOWNLOAD_EXTS = [
+    'exe', 'msi', 'bat', 'cmd', 'ps1', 'vbs', 'hta', 'scr',
+    'dmg', 'pkg', 'iso', 'sh', 'pem', 'key', 'p12', 'pfx', 'kdbx'
+  ];
+
+  function getEffectiveRiskyExtensions() {
+    const custom = Array.isArray(config.riskyDownloadExtensions)
+      ? config.riskyDownloadExtensions.map((e) => String(e || '').trim().toLowerCase().replace(/^\.+/, '')).filter(Boolean)
+      : [];
+    return custom.length > 0 ? Array.from(new Set(custom)) : DEFAULT_RISKY_DOWNLOAD_EXTS;
+  }
+
+  function extractDownloadExtension(anchor) {
+    if (!anchor) return '';
+    const downloadAttr = typeof anchor.getAttribute === 'function' ? (anchor.getAttribute('download') || '') : (anchor.download || '');
+    const hrefAttr = typeof anchor.getAttribute === 'function' ? (anchor.getAttribute('href') || anchor.href || '') : (anchor.href || '');
+    const candidates = [downloadAttr];
+    if (hrefAttr && !/^javascript:/i.test(hrefAttr)) {
+      try {
+        const parsed = new URL(hrefAttr, window.location.href);
+        candidates.push(parsed.pathname || '');
+      } catch (e) {
+        candidates.push(String(hrefAttr).split(/[?#]/)[0]);
+      }
+    }
+    for (const candidate of candidates) {
+      const base = String(candidate || '').trim().split('/').pop() || '';
+      const dotIdx = base.lastIndexOf('.');
+      if (dotIdx > 0 && dotIdx < base.length - 1) {
+        const ext = base.slice(dotIdx + 1).toLowerCase();
+        if (/^[a-z0-9]{1,10}$/.test(ext)) return ext;
+      }
+    }
+    return '';
+  }
+
+  let downloadGuardAttached = false;
+  function attachDownloadRiskGuard() {
+    if (downloadGuardAttached) return;
+    downloadGuardAttached = true;
+
+    document.addEventListener('click', (e) => {
+      if (!isCleanActive || !config.blockRiskyDownloads || isWhitelistedHost()) return;
+      const target = e.target;
+      const anchor = target && typeof target.closest === 'function'
+        ? target.closest('a[href], a[download]')
+        : (target && target.tagName === 'A' ? target : null);
+      if (!anchor) return;
+
+      const ext = extractDownloadExtension(anchor);
+      if (!ext) return;
+
+      const riskySet = getEffectiveRiskyExtensions();
+      if (!riskySet.includes(ext)) return;
+
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      blockedCount++;
+      syncStats();
+      logIntervention('riskyDownload', 'risky_download_blocked', `Blocked .${ext} download trigger on ${currentHostname || 'page'}`);
+      showDlpToast(
+        'BrowseClean Guard: Risky Download Blocked',
+        `Downloading .${ext} executables or key files is restricted by enterprise policy.`,
+        true
+      );
+    }, true);
+  }
+
   let clipboardDlpAttached = false;
   function attachClipboardDlp() {
     if (clipboardDlpAttached) return;
@@ -1682,10 +1753,8 @@
 
   function detectPhishingSpoof(hostname) {
     if (!hostname || typeof hostname !== 'string') return null;
-    const parts = hostname.toLowerCase().split('.');
+    const parts = hostname.toLowerCase().split('.').filter(Boolean);
     if (parts.length < 2) return null;
-
-    const label = parts[parts.length - 2];
 
     // 1. Punycode internationalized domain names (IDN)
     if (hostname.includes('xn--')) {
@@ -1695,27 +1764,31 @@
       };
     }
 
-    // 2. Mixed-script homoglyphs (mixing Latin with Cyrillic or Greek)
-    const hasLatin = /[a-z]/.test(label);
-    const hasCyrillicOrGreek = /[\u0400-\u04FF\u0370-\u03FF]/.test(label);
-    if (hasLatin && hasCyrillicOrGreek) {
-      return {
-        type: 'mixed_script_homoglyph',
-        reason: 'Deceptive mixed Latin and Cyrillic/Greek characters detected'
-      };
-    }
-
-    // 3. Protected brand impersonation via homoglyphs or typosquatting
-    const normalized = normalizeHomoglyphs(label);
-    const matchedBrand = PROTECTED_BRANDS.find(b => normalized === b || normalized.includes(b));
-    if (matchedBrand) {
-      const isLegitDomain = hostname === `${matchedBrand}.com` || hostname.endsWith(`.${matchedBrand}.com`);
-      if (!isLegitDomain && (label !== matchedBrand || hasCyrillicOrGreek || normalized !== label)) {
+    // 2. Check all non-TLD labels (catches subdomain impersonation like microsoft-sso.evil.com)
+    const labels = parts.slice(0, -1);
+    for (const label of labels) {
+      const hasLatin = /[a-z]/.test(label);
+      const hasCyrillicOrGreek = /[\u0400-\u04FF\u0370-\u03FF]/.test(label);
+      if (hasLatin && hasCyrillicOrGreek) {
         return {
-          type: 'brand_impersonation',
-          reason: `Deceptive lookalike domain impersonating ${matchedBrand.toUpperCase()}`,
-          target: matchedBrand
+          type: 'mixed_script_homoglyph',
+          reason: 'Deceptive mixed Latin and Cyrillic/Greek characters detected'
         };
+      }
+
+      const normalized = normalizeHomoglyphs(label);
+      const matchedBrand = PROTECTED_BRANDS.find(b => normalized === b || normalized.includes(b));
+      if (matchedBrand) {
+        const isLegitBrandRoot = ['com', 'org', 'net', 'io', 'co.uk'].some((tld) =>
+          hostname === `${matchedBrand}.${tld}` || hostname.endsWith(`.${matchedBrand}.${tld}`)
+        );
+        if (!isLegitBrandRoot && (hasCyrillicOrGreek || normalized !== label || parts[parts.length - 2] !== matchedBrand || label.includes(matchedBrand))) {
+          return {
+            type: 'brand_impersonation',
+            reason: `Deceptive lookalike domain impersonating ${matchedBrand.toUpperCase()}`,
+            target: matchedBrand
+          };
+        }
       }
     }
 
@@ -1731,45 +1804,75 @@
     try {
       const barrier = document.createElement('div');
       barrier.id = 'browseclean-phishing-barrier';
-      barrier.innerHTML = `
-        <div class="bc-barrier-card">
-          <div class="bc-barrier-tag">Security Alert: Deceptive Domain</div>
-          <h1 class="bc-barrier-title">Potential Phishing or Spoofing Attack Blocked</h1>
-          <p class="bc-barrier-desc">
-            BrowseClean Zero-Trust engine detected that this site uses deceptive Punycode, mixed-script homoglyphs, or character substitutions mimicking a legitimate enterprise brand.
-          </p>
-          <div class="bc-barrier-meta">
-            <div><strong>Host:</strong> ${currentHostname}</div>
-            <div><strong>Vector:</strong> ${spoofInfo.reason}</div>
-            <div><strong>Type:</strong> ${spoofInfo.type}</div>
-          </div>
-          <div class="bc-barrier-actions">
-            <button class="bc-barrier-btn-primary" id="bc-barrier-leave-btn">Leave Site (Recommended)</button>
-            <button class="bc-barrier-btn-secondary" id="bc-barrier-bypass-btn">Bypass Barrier</button>
-          </div>
-        </div>
-      `;
 
-      (document.body || document.documentElement).appendChild(barrier);
+      const card = document.createElement('div');
+      card.className = 'bc-barrier-card';
 
-      const leaveBtn = document.getElementById('bc-barrier-leave-btn');
-      if (leaveBtn) {
-        leaveBtn.addEventListener('click', () => {
-          if (window.history.length > 1) {
-            window.history.back();
-          } else {
-            window.location.href = 'about:blank';
-          }
-        });
-      }
+      const tag = document.createElement('div');
+      tag.className = 'bc-barrier-tag';
+      tag.textContent = 'Security Alert: Deceptive Domain';
 
-      const bypassBtn = document.getElementById('bc-barrier-bypass-btn');
-      if (bypassBtn) {
+      const heading = document.createElement('h1');
+      heading.className = 'bc-barrier-title';
+      heading.textContent = 'Potential Phishing or Spoofing Attack Blocked';
+
+      const desc = document.createElement('p');
+      desc.className = 'bc-barrier-desc';
+      desc.textContent = 'BrowseClean Zero-Trust engine detected that this site uses deceptive Punycode, mixed-script homoglyphs, or character substitutions mimicking a legitimate enterprise brand.';
+
+      const meta = document.createElement('div');
+      meta.className = 'bc-barrier-meta';
+
+      const addMetaRow = (labelText, valueText) => {
+        const row = document.createElement('div');
+        const strong = document.createElement('strong');
+        strong.textContent = `${labelText} `;
+        const valSpan = document.createElement('span');
+        valSpan.textContent = valueText;
+        row.appendChild(strong);
+        row.appendChild(valSpan);
+        meta.appendChild(row);
+      };
+      addMetaRow('Host:', currentHostname || 'unknown');
+      addMetaRow('Vector:', spoofInfo.reason || 'Suspicious domain signature');
+      addMetaRow('Type:', spoofInfo.type || 'phishing');
+
+      const actions = document.createElement('div');
+      actions.className = 'bc-barrier-actions';
+
+      const leaveBtn = document.createElement('button');
+      leaveBtn.className = 'bc-barrier-btn-primary';
+      leaveBtn.id = 'bc-barrier-leave-btn';
+      leaveBtn.textContent = 'Leave Site (Recommended)';
+      leaveBtn.addEventListener('click', () => {
+        if (window.history.length > 1) {
+          window.history.back();
+        } else {
+          window.location.href = 'about:blank';
+        }
+      });
+      actions.appendChild(leaveBtn);
+
+      if (!config.strictLockdownMode) {
+        const bypassBtn = document.createElement('button');
+        bypassBtn.className = 'bc-barrier-btn-secondary';
+        bypassBtn.id = 'bc-barrier-bypass-btn';
+        bypassBtn.textContent = 'Bypass Barrier';
         bypassBtn.addEventListener('click', () => {
           barrier.remove();
           phishingBarrierActive = false;
         });
+        actions.appendChild(bypassBtn);
       }
+
+      card.appendChild(tag);
+      card.appendChild(heading);
+      card.appendChild(desc);
+      card.appendChild(meta);
+      card.appendChild(actions);
+      barrier.appendChild(card);
+
+      (document.body || document.documentElement).appendChild(barrier);
 
       blockedCount++;
       syncStats();
@@ -1809,6 +1912,7 @@
     attachUrlCleaner();
     attachClipboardDlp();
     attachExfiltrationDlp();
+    attachDownloadRiskGuard();
     attachViewportReclaimListener();
     reclaimViewportRealEstate();
   }
@@ -1869,7 +1973,7 @@
   }
 
   function initializeEnginePipeline() {
-    if (config.whitelistedDomains && config.whitelistedDomains.includes(currentHostname)) {
+    if (isWhitelistedHost()) {
       isCleanActive = false;
       try { sessionStorage.setItem('__bc_whitelisted', 'true'); } catch(e) {}
       syncMainWorldConfig();
@@ -1906,11 +2010,13 @@
       if (msg.settings) {
         config = Object.assign(config, msg.settings);
       }
-      if (config.whitelistedDomains && config.whitelistedDomains.includes(currentHostname)) {
+      if (isWhitelistedHost()) {
         isCleanActive = false;
+        try { sessionStorage.setItem('__bc_whitelisted', 'true'); } catch(e) {}
         syncMainWorldConfig();
       } else {
         isCleanActive = true;
+        try { sessionStorage.removeItem('__bc_whitelisted'); } catch(e) {}
         syncMainWorldConfig();
         executeSweep();
       }
@@ -1946,8 +2052,12 @@
 
     if (msg.action === 'updateSettings') {
       config = Object.assign(config, msg.settings);
-      const whitelisted = config.whitelistedDomains && config.whitelistedDomains.includes(currentHostname);
+      const whitelisted = isWhitelistedHost();
       isCleanActive = !whitelisted;
+      try {
+        if (whitelisted) sessionStorage.setItem('__bc_whitelisted', 'true');
+        else sessionStorage.removeItem('__bc_whitelisted');
+      } catch(e) {}
       syncMainWorldConfig();
       if (isCleanActive) {
         executeSweep();
