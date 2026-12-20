@@ -124,6 +124,7 @@ const optionsSrc = fs.readFileSync(path.join(ROOT, 'options.js'), 'utf8');
 const engineSrc = fs.readFileSync(path.join(ROOT, 'engine.js'), 'utf8');
 
 check(!/\.innerHTML\b/.test(optionsSrc), 'options.js must not use .innerHTML sinks');
+check(!/\.innerHTML\b/.test(engineSrc), 'engine.js must not use .innerHTML sinks');
 check(!/\b(?:window\.)?prompt\s*\(/.test(optionsSrc), 'options.js must not call window.prompt()');
 check(!/createElement\s*\(\s*['"]script['"]\s*\)/.test(engineSrc), 'engine.js must not inject inline <script> tags');
 check(!/storage\.local\.set\s*\(\s*\{[^}]*privateKeyJwk/.test(backgroundSrc), 'background.js must never write privateKeyJwk to chrome.storage.local');
