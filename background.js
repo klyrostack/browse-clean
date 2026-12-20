@@ -44,6 +44,8 @@ const DEFAULT_SETTINGS = {
   cspMode: 'standard',
   stripCrossSiteHeaders: true,
   referrerSanitizeMode: 'cross_origin_strip',
+  blockRiskyDownloads: false,
+  riskyDownloadExtensions: [],
   fleetPolicySync: false,
   fleetPolicyUrl: '',
   fleetPolicyPublicKeyJwk: '',
@@ -106,6 +108,7 @@ const FLEET_POLICY_ALLOWED_KEYS = [
   'strictLockdownMode', 'autoLockdownOnCriticalThreat',
   'webAuthnAdminLock', 'declarativeSupplyChain', 'dynamicCspHardening', 'cspMode',
   'stripCrossSiteHeaders', 'referrerSanitizeMode',
+  'blockRiskyDownloads', 'riskyDownloadExtensions',
   'blockedScriptDomains', 'blockedNavigationDomains', 'cspExemptDomains', 'whitelistedDomains'
 ];
 
@@ -172,7 +175,8 @@ const LOCKDOWN_HARDENED_POLICY = {
   dynamicCspHardening: true,
   cspMode: 'strict',
   stripCrossSiteHeaders: true,
-  referrerSanitizeMode: 'strict_all_strip'
+  referrerSanitizeMode: 'strict_all_strip',
+  blockRiskyDownloads: true
 };
 
 function resolveEffectiveSettings(callback) {
@@ -196,7 +200,8 @@ function resolveEffectiveSettings(callback) {
         'blockedScriptDomains',
         'blockedNavigationDomains',
         'cspExemptDomains',
-        'dlpCustomPatterns'
+        'dlpCustomPatterns',
+        'riskyDownloadExtensions'
       ];
       unionArrayKeys.forEach((key) => {
         const merged = [];
@@ -292,7 +297,26 @@ const SUPPLY_CHAIN_BLOCK_PATTERNS = [
   { id: 2010, pattern: '||inspectlet.com^', label: 'Inspectlet Form Logger' }
 ];
 
-const DNR_RULE_IDS = [2001, 2002, 2003, 2004, 2005, 2006, 2007, 2008, 2009, 2010, 2100, 2201, 2202];
+const DNR_RULE_IDS = [2001, 2002, 2003, 2004, 2005, 2006, 2007, 2008, 2009, 2010, 2100, 2201, 2202, 2301];
+const DEFAULT_RISKY_DOWNLOAD_EXTENSIONS = [
+  'exe', 'msi', 'bat', 'cmd', 'ps1', 'vbs', 'hta', 'scr',
+  'dmg', 'pkg', 'iso', 'sh', 'pem', 'key', 'p12', 'pfx', 'kdbx'
+];
+
+function normalizeRiskyExtensionList(list) {
+  const normalized = [];
+  const seen = new Set();
+  for (const raw of [...DEFAULT_RISKY_DOWNLOAD_EXTENSIONS, ...(Array.isArray(list) ? list : [])]) {
+    if (typeof raw !== 'string') continue;
+    const clean = raw.trim().toLowerCase().replace(/^\.+/, '');
+    if (clean && /^[a-z0-9]{1,10}$/.test(clean) && !seen.has(clean)) {
+      seen.add(clean);
+      normalized.push(clean);
+      if (normalized.length >= 40) break;
+    }
+  }
+  return normalized;
+}
 const HEADER_SANITIZE_RESOURCE_TYPES = [
   'main_frame', 'sub_frame', 'stylesheet', 'script', 'image',
   'font', 'object', 'xmlhttprequest', 'ping', 'media', 'websocket', 'other'
@@ -355,6 +379,7 @@ function syncDeclarativeSupplyChainRules(settings, whitelistedDomains, logPolicy
   const blockedScripts = normalizeDomainList(settings.blockedScriptDomains, MAX_CUSTOM_DNR_RULES_PER_LIST);
   const blockedNavs = normalizeDomainList(settings.blockedNavigationDomains, MAX_CUSTOM_DNR_RULES_PER_LIST);
   const cspExempt = normalizeDomainList(settings.cspExemptDomains, MAX_CUSTOM_DNR_RULES_PER_LIST);
+  const riskyDownloadExts = normalizeRiskyExtensionList(settings.riskyDownloadExtensions);
 
   const signature = JSON.stringify({
     supplyChain: !!settings.declarativeSupplyChain,
@@ -362,6 +387,8 @@ function syncDeclarativeSupplyChainRules(settings, whitelistedDomains, logPolicy
     cspMode: settings.cspMode || 'standard',
     stripCrossSiteHeaders: !!settings.stripCrossSiteHeaders,
     referrerSanitizeMode: settings.referrerSanitizeMode || 'cross_origin_strip',
+    blockRiskyDownloads: !!settings.blockRiskyDownloads,
+    riskyDownloadExts: riskyDownloadExts.slice().sort(),
     whitelist: whitelist.slice().sort(),
     blockedScripts: blockedScripts.slice().sort(),
     blockedNavs: blockedNavs.slice().sort(),
@@ -524,6 +551,25 @@ function syncDeclarativeSupplyChainRules(settings, whitelistedDomains, logPolicy
     });
   }
 
+  // 6. Enterprise Risky Executable & Keyfile Download Guard (ID 2301)
+  if (settings.blockRiskyDownloads && riskyDownloadExts.length > 0) {
+    const dlCondition = {
+      regexFilter: `^https?://[^?#]+\\.(${riskyDownloadExts.join('|')})([?#]|$)`,
+      isUrlFilterCaseSensitive: false,
+      resourceTypes: ['main_frame', 'sub_frame', 'other']
+    };
+    if (whitelist.length > 0) {
+      dlCondition.excludedInitiatorDomains = whitelist;
+      dlCondition.excludedRequestDomains = whitelist;
+    }
+    newRules.push({
+      id: 2301,
+      priority: 2,
+      action: { type: 'block' },
+      condition: dlCondition
+    });
+  }
+
   dnrSyncQueue = dnrSyncQueue.then(() => new Promise((resolve) => {
     chrome.declarativeNetRequest.getDynamicRules((existingRules) => {
       const existingIds = Array.isArray(existingRules) ? existingRules.map(r => r.id) : [];
@@ -587,13 +633,16 @@ if (chrome.declarativeNetRequest && chrome.declarativeNetRequest.onRuleMatchedDe
     } else if (ruleId >= CUSTOM_SCRIPT_RULE_BASE) {
       action = 'custom_script_blocked';
       details = `Blocked managed script/tracker domain (${host})`;
+    } else if (ruleId === 2301) {
+      action = 'risky_download_blocked';
+      details = `Blocked risky executable or key download at socket layer (${host})`;
     } else if (matched) {
       details = `Blocked ${matched.label} (${matched.pattern})`;
     }
 
     appendAuditLogEntry({
       domain: host,
-      category: 'supplyChain',
+      category: ruleId === 2301 ? 'riskyDownload' : 'supplyChain',
       action: action,
       details: details
     });
@@ -615,6 +664,9 @@ function computeExpectedDnrRuleIds(settings) {
   if (settings.stripCrossSiteHeaders) {
     ids.push(2201, 2202);
   }
+  if (settings.blockRiskyDownloads) {
+    ids.push(2301);
+  }
   return ids;
 }
 
@@ -623,12 +675,15 @@ enforceWebRtcPolicy();
 enforceDeclarativeRules();
 
 function broadcastPolicyToTabs(effective, lockedKeys, isManaged) {
+  const tabSafeSettings = Object.assign({}, effective);
+  delete tabSafeSettings.siemAuthHeader;
+  delete tabSafeSettings.fleetPolicyPublicKeyJwk;
   chrome.tabs.query({}, (tabs) => {
     tabs.forEach(tab => {
       if (tab && tab.id) {
         chrome.tabs.sendMessage(tab.id, {
           action: 'policyUpdated',
-          settings: effective,
+          settings: tabSafeSettings,
           lockedKeys: lockedKeys || [],
           isManaged: !!isManaged
         }).catch(() => {});
@@ -1128,6 +1183,7 @@ const SIEM_NAME_MAP = {
   contentFilter: 'Content Filter Modal Removal',
   adminAuth: 'Zero-Trust WebAuthn Admin Authentication',
   supplyChain: 'Declarative Supply-Chain Shield',
+  riskyDownload: 'Enterprise Risky Download Guard',
   posture: 'Endpoint Posture & Policy Drift Monitor',
   policySync: 'Signed Fleet Policy Verification',
   lockdown: 'Zero-Trust Endpoint Lockdown Shield',
@@ -1138,6 +1194,7 @@ const SIEM_SEVERITY_MAP = {
   lockdown: 10,
   phishing: 9,
   formDlp: 8,
+  riskyDownload: 8,
   antiTamper: 7,
   adminAuth: 8,
   policySync: 6,
@@ -1155,6 +1212,7 @@ function formatAsEcs(entry) {
     lockdown: { category: ['host', 'intrusion_detection'], type: ['denied', 'change'], risk: 95, severity: 5 },
     antiTamper: { category: ['host', 'security'], type: ['tampering', 'denied'], risk: 80, severity: 4 },
     formDlp: { category: ['data', 'security'], type: ['exfiltration', 'denied'], risk: 90, severity: 5 },
+    riskyDownload: { category: ['file', 'malware', 'security'], type: ['creation', 'denied'], risk: 88, severity: 4 },
     webRtc: { category: ['network', 'security'], type: ['connection', 'denied'], risk: 75, severity: 3 },
     phishing: { category: ['network', 'threat'], type: ['malware', 'denied'], risk: 95, severity: 5 },
     clipboardDlp: { category: ['data', 'security'], type: ['exfiltration', 'denied'], risk: 70, severity: 3 },
@@ -1259,6 +1317,7 @@ function formatAsRfc5424(entry) {
     lockdown: 82,      // authpriv (10) * 8 + Critical (2)
     phishing: 83,      // authpriv (10) * 8 + Error (3)
     formDlp: 83,       // authpriv (10) * 8 + Error (3)
+    riskyDownload: 83, // authpriv (10) * 8 + Error (3)
     adminAuth: 83,     // authpriv (10) * 8 + Error (3)
     antiTamper: 84,    // authpriv (10) * 8 + Warning (4)
     supplyChain: 84,   // authpriv (10) * 8 + Warning (4)
@@ -2275,6 +2334,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         'strictLockdownMode', 'autoLockdownOnCriticalThreat',
         'webAuthnAdminLock', 'declarativeSupplyChain', 'dynamicCspHardening', 'cspMode',
         'stripCrossSiteHeaders', 'referrerSanitizeMode',
+        'blockRiskyDownloads', 'riskyDownloadExtensions',
         'fleetPolicySync', 'fleetPolicyUrl', 'fleetPolicyPublicKeyJwk', 'fleetPolicySyncMinutes',
         'blockedScriptDomains', 'blockedNavigationDomains', 'cspExemptDomains',
         'uploadPasteDlp', 'dlpEnforcementMode', 'dlpCustomPatterns'
@@ -2482,6 +2542,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const blockedNavigationRuleCount = list.filter(r => r.id >= CUSTOM_NAV_RULE_BASE && r.id < 5000).length;
         const builtinBlockRuleCount = list.filter(r => r.id >= 2001 && r.id <= 2010).length;
         const headerSanitizeRuleCount = list.filter(r => r.id === 2201 || r.id === 2202).length;
+        const downloadShieldRuleCount = list.filter(r => r.id === 2301).length;
         const cspExemptCount = normalizeDomainList(settings.cspExemptDomains, MAX_CUSTOM_DNR_RULES_PER_LIST).length;
 
         sendResponse({
@@ -2492,6 +2553,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           customScriptRuleCount: customScriptRuleCount,
           blockedNavigationRuleCount: blockedNavigationRuleCount,
           headerSanitizeRuleCount: headerSanitizeRuleCount,
+          downloadShieldRuleCount: downloadShieldRuleCount,
+          downloadShieldEnabled: !!settings.blockRiskyDownloads,
           cspExemptCount: cspExemptCount,
           supplyChainBlocked: !!settings.declarativeSupplyChain || customScriptRuleCount > 0 || blockedNavigationRuleCount > 0,
           cspHardened: !!settings.dynamicCspHardening,
