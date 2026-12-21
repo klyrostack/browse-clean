@@ -77,12 +77,25 @@ chrome.runtime.onInstalled.addListener(() => {
     }
   });
 
-  chrome.action.setBadgeBackgroundColor({ color: '#3B82F6' });
+  if (chrome.action && chrome.action.setBadgeBackgroundColor) {
+    chrome.action.setBadgeBackgroundColor({ color: '#3B82F6' });
+  }
   enforceWebRtcPolicy();
   enforceDeclarativeRules();
   syncPostureAlarm();
   syncFleetPolicyAlarm();
 });
+
+// Lifecycle: Browser Startup
+if (chrome.runtime && chrome.runtime.onStartup && chrome.runtime.onStartup.addListener) {
+  chrome.runtime.onStartup.addListener(() => {
+    enforceWebRtcPolicy();
+    enforceDeclarativeRules();
+    syncPostureAlarm();
+    syncFleetPolicyAlarm();
+    flushPersistedSiemQueue();
+  });
+}
 
 // Shortcut commands listener (e.g. Alt+Z for Element Zapper)
 chrome.commands.onCommand.addListener((command) => {
@@ -1226,7 +1239,7 @@ function formatAsEcs(entry) {
   };
   const normCat = normalizeSiemCategory(entry.category);
   const catInfo = categoryMap[normCat] || categoryMap.general;
-  const manifestVer = (chrome.runtime && chrome.runtime.getManifest) ? chrome.runtime.getManifest().version : '1.1.0';
+  const manifestVer = (chrome.runtime && chrome.runtime.getManifest) ? chrome.runtime.getManifest().version : '1.2.0';
 
   const ecsPayload = {
     '@timestamp': entry.timestamp || new Date().toISOString(),
@@ -1285,7 +1298,7 @@ function formatAsCef(entry) {
   const version = '0';
   const vendor = 'BrowseClean';
   const product = 'EndpointShield';
-  const devVersion = (chrome.runtime && chrome.runtime.getManifest) ? chrome.runtime.getManifest().version : '1.1.0';
+  const devVersion = (chrome.runtime && chrome.runtime.getManifest) ? chrome.runtime.getManifest().version : '1.2.0';
   const classId = normalizeSiemCategory(entry.category);
   const eventName = SIEM_NAME_MAP[classId] || 'Security Intervention';
   const severity = SIEM_SEVERITY_MAP[classId] || 3;
@@ -1718,7 +1731,7 @@ function runPostureHeartbeat(options) {
       const postureReport = {
         timestamp: timestamp,
         extensionId: chrome.runtime.id,
-        extensionVersion: (chrome.runtime && chrome.runtime.getManifest) ? chrome.runtime.getManifest().version : '1.1.0',
+        extensionVersion: (chrome.runtime && chrome.runtime.getManifest) ? chrome.runtime.getManifest().version : '1.2.0',
         status: finalStatus,
         riskScore: riskScore,
         lockdownActive: postureLockdownActive,
@@ -2055,11 +2068,21 @@ function appendAuditLogEntry(entry, callback) {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.action === 'getEffectiveSettings') {
     resolveEffectiveSettings((settings, lockedKeys, isManaged, managedSettings, fleetKeys, lockdownInfo) => {
+      let exposedSettings = settings;
+      let exposedManaged = managedSettings || {};
+      if (sender && sender.tab) {
+        exposedSettings = Object.assign({}, settings);
+        delete exposedSettings.siemAuthHeader;
+        delete exposedSettings.fleetPolicyPublicKeyJwk;
+        exposedManaged = Object.assign({}, exposedManaged);
+        delete exposedManaged.siemAuthHeader;
+        delete exposedManaged.fleetPolicyPublicKeyJwk;
+      }
       sendResponse({
-        settings,
+        settings: exposedSettings,
         lockedKeys,
         isManaged,
-        managedSettings: managedSettings || {},
+        managedSettings: exposedManaged,
         fleetKeys: fleetKeys || [],
         lockdown: lockdownInfo || { active: false, source: 'inactive', reason: '', triggeredAt: null }
       });
