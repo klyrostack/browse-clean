@@ -36,6 +36,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const toggleDeclarativeSupplyChain = document.getElementById('toggleDeclarativeSupplyChain');
   const toggleCspHardening = document.getElementById('toggleCspHardening');
   const toggleHeaderSanitization = document.getElementById('toggleHeaderSanitization');
+  const toggleRiskyDownloads = document.getElementById('toggleRiskyDownloads');
   const enterpriseBanner = document.getElementById('enterpriseBanner');
   const lockdownBanner = document.getElementById('lockdownBanner');
   const lockdownBannerText = document.getElementById('lockdownBannerText');
@@ -50,7 +51,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     'uploadPasteDlp',
     'declarativeSupplyChain',
     'dynamicCspHardening',
-    'stripCrossSiteHeaders'
+    'stripCrossSiteHeaders',
+    'blockRiskyDownloads'
   ]);
 
   const toggleMap = {
@@ -73,6 +75,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     declarativeSupplyChain: toggleDeclarativeSupplyChain,
     dynamicCspHardening: toggleCspHardening,
     stripCrossSiteHeaders: toggleHeaderSanitization,
+    blockRiskyDownloads: toggleRiskyDownloads,
     restoreScroll: toggleScroll,
     stopAutoplay: toggleAutoplay,
     blockSurveys: toggleSurveys,
