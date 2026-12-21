@@ -78,7 +78,10 @@ The extension contains **zero** network requests (`fetch`, `XMLHttpRequest`, `We
 To generate a clean `.zip` archive ready for submission to the [Chrome Developer Dashboard](https://chrome.google.com/webstore/devconsole):
 
 ```bash
-zip -r browseclean-v1.0.0.zip manifest.json cleaner.css engine.js background.js popup.html popup.css popup.js options.html options.css options.js icons/
+npm run ci            # Validate schema/manifest/DOM invariants, run unit suite, build .zip + .crx3
+npm run lint          # Static hygiene check + ESLint
+npm run test:e2e      # Chromium MV3 Playwright E2E suite
+npm run start:fleet   # Start self-hosted Central Fleet Console on 127.0.0.1:8443
 ```
 
 ---
@@ -87,20 +90,25 @@ zip -r browseclean-v1.0.0.zip manifest.json cleaner.css engine.js background.js 
 
 ```
 browse-clean/
-├── manifest.json       # Manifest V3 configuration
-├── managed_schema.json # Chrome Enterprise policy schema (draft-03)
-├── cleaner.css        # Pre-paint stylesheet (runs at document_start)
-├── engine.js          # DOM observer and smart reject clicker
-├── background.js      # Service worker, managed policy resolver, telemetry
-├── popup.html         # Toolbar popup interface
-├── popup.css          # Minimalist dark theme styling
-├── popup.js           # Active tab controller & enterprise lock handler
-├── options.html       # Whitelist and custom selector dashboard
-├── options.css        # Dashboard styling & managed environment badges
-├── options.js         # Settings manager (hardened against DOM injection)
-├── icons/             # 16px, 32px, 48px, 128px assets
-├── LICENSE            # MIT License
-└── README.md          # Project documentation
+├── manifest.json           # Manifest V3 configuration (v1.2.0)
+├── managed_schema.json     # Chrome Enterprise policy schema (51 policy keys, draft-03)
+├── cleaner.css             # Pre-paint stylesheet (runs at document_start)
+├── engine.js               # DOM observer, phishing shield, DLP, and download guard
+├── main_world.js           # MAIN-world prototype hardening, WebRTC SDP & network DLP
+├── background.js           # Service worker, DNR compiler, crypto audit ledger & fleet sync
+├── popup.html / .css / .js # Toolbar popup interface & enterprise lock handler
+├── options.html / .css /.js# Compliance dashboard, PAM, attestation & GPO/MDM exporter
+├── _locales/en/            # Chrome Web Store localization message catalog
+├── fleet-console/          # Self-hosted Central Fleet Console (NDJSON ingest + ECDSA policy publisher)
+├── scripts/                # Static validator, reproducible ZIP packager, and CRX3 enterprise signer
+├── tests/                  # Node unit/integration tests and Chromium MV3 Playwright E2E suite
+├── icons/                  # 16px, 32px, 48px, 128px assets
+├── PRIVACY.md              # Chrome Web Store zero-telemetry privacy policy
+├── PERMISSIONS.md          # Enterprise InfoSec permission justification matrix
+├── SECURITY.md             # Vulnerability disclosure and cryptographic architecture
+├── EULA.md                 # Enterprise End User License Agreement & DPA
+├── CHANGELOG.md            # Release changelog
+└── README.md               # Project documentation
 ```
 
 ---
@@ -117,7 +125,7 @@ BrowseClean natively integrates with `chrome.storage.managed` via [`managed_sche
 * `cspExemptDomains`: Array of trusted legacy or internal domains excluded from dynamic Content-Security-Policy header injection.
 * `dlpCustomPatterns`: Array of admin-defined regular expression strings enforced across paste, form submission, file-picker, and drag-and-drop DLP inspection.
 * `forcedLockedSettings`: Array of configuration keys that end-users are strictly prohibited from toggling.
-* Any standard module key (`blockCookies`, `blockNewsletters`, `blockChats`, `restoreScroll`, `stopAutoplay`, `blockNotifications`, `blockSurveys`, `unblurContent`, `unlockCopy`, `cleanUrls`, `blockAntiAdblock`, `blockLoginWalls`, `reclaimViewport`, `blockSessionSpies`, `auditLogging`, `antiTamperDlp`, `blockWebRtcLeak`, `blockPhishingSpoofs`, `clipboardDlp`, `uploadPasteDlp`, `dlpEnforcementMode`, `postureMonitoring`, `postureHeartbeatMinutes`, `autoHealDrift`, `streamPostureToSiem`, `declarativeSupplyChain`, `dynamicCspHardening`, `cspMode`, `stripCrossSiteHeaders`, `referrerSanitizeMode`) enforced by enterprise policy overrides local user preferences.
+* Any standard module key (`blockCookies`, `blockNewsletters`, `blockChats`, `restoreScroll`, `stopAutoplay`, `blockNotifications`, `blockSurveys`, `unblurContent`, `unlockCopy`, `cleanUrls`, `blockAntiAdblock`, `blockLoginWalls`, `reclaimViewport`, `blockSessionSpies`, `auditLogging`, `antiTamperDlp`, `blockWebRtcLeak`, `blockPhishingSpoofs`, `clipboardDlp`, `uploadPasteDlp`, `dlpEnforcementMode`, `postureMonitoring`, `postureHeartbeatMinutes`, `autoHealDrift`, `streamPostureToSiem`, `strictLockdownMode`, `autoLockdownOnCriticalThreat`, `declarativeSupplyChain`, `dynamicCspHardening`, `cspMode`, `stripCrossSiteHeaders`, `referrerSanitizeMode`, `blockRiskyDownloads`, `riskyDownloadExtensions`, `fleetPolicySync`, `fleetPolicyUrl`, `fleetPolicyPublicKeyJwk`, `fleetPolicySyncMinutes`) enforced by enterprise policy overrides local user preferences.
 
 ### Deployment Channels
 
@@ -199,7 +207,7 @@ BrowseClean bridges client-side endpoint defense with enterprise Security Operat
 
 2. **ArcSight / Splunk Common Event Format (CEF:0)**:
    - Formats events into standard pipe-delimited CEF header syntax:
-     `CEF:0|BrowseClean|EndpointShield|1.1.0|<category>|<eventName>|<severity>|<extensions>`
+     `CEF:0|BrowseClean|EndpointShield|1.2.0|<category>|<eventName>|<severity>|<extensions>`
    - Serializes security metadata including receipt timestamp (`rt`), destination host (`dhost`), action (`act`), sequence counter (`cn1`), cryptographic previous hash (`cs1`), block hash (`cs2`), and event identifiers (`externalId`).
 
 3. **IETF RFC 5424 Syslog Protocol**:
@@ -281,8 +289,16 @@ BrowseClean implements **Declarative Supply-Chain Defense & Dynamic CSP Hardenin
    - Exempts `whitelistedDomains` via both `excludedInitiatorDomains` and `excludedRequestDomains`.
 
 4. **Live Rules Auditor & Enterprise Governance**:
-   - The Options dashboard provides a real-time inspection panel querying `chrome.declarativeNetRequest.getDynamicRules()` to verify active socket rules and CSP status on demand.
-   - All supply chain and CSP settings are fully integrated into `managed_schema.json`, GPO `.reg` generators, Google Admin MDM payloads, and the cryptographic SIEM audit pipeline under the `supplyChain` category.
+   - The Options dashboard provides a real-time inspection panel querying `chrome.declarativeNetRequest.getDynamicRules()` to verify active socket rules, risky executable/keyfile download blocks (`rule #2301` via `blockRiskyDownloads`), and CSP status on demand.
+   - All supply chain, download guard, lockdown containment, and CSP settings are fully integrated into `managed_schema.json`, GPO `.reg` generators, macOS `.mobileconfig`, Linux `3rdparty` policy JSON, Google Admin MDM payloads, and the cryptographic SIEM audit pipeline under `supplyChain` and `riskyDownload` categories.
+
+---
+
+## Fleet Governance, Zero-Trust Lockdown & Support Diagnostics
+
+- **Signed Fleet Policy Sync & ECDSA Pinning (`fleet-console/`)**: Endpoints pull signed policy envelopes (`browseclean-fleet-policy-v1`) over HTTPS on a `chrome.alarms` schedule, fail-closed verifying ECDSA-P256-SHA256 signatures against a pinned public JWK and rejecting payload tampering or timestamp rollbacks.
+- **Zero-Trust Endpoint Lockdown & Auto-Quarantine (`strictLockdownMode`, `autoLockdownOnCriticalThreat`)**: Engages maximum browser isolation (`disable_non_proxied_udp` WebRTC policy, `strict` Trusted Types CSP, global header sanitization, mandatory DLP blocking, and risky download blocking) manually or automatically when a tampered SHA-256 audit chain is detected.
+- **One-Click Sanitized Support Bundle**: Exports IT diagnostic JSON from Options with SIEM auth tokens, URL path/query credentials, raw regex patterns, domain lists, PAM hashes, and `auditTrail` browsing history stripped.
 
 ---
 
