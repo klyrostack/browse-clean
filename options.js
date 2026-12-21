@@ -3052,6 +3052,7 @@ document.addEventListener('DOMContentLoaded', () => {
           const customScriptCount = diag.customScriptRuleCount || 0;
           const navBlockCount = diag.blockedNavigationRuleCount || 0;
           const headerSanitizeCount = diag.headerSanitizeRuleCount || 0;
+          const downloadShieldCount = diag.downloadShieldRuleCount || 0;
           const cspExemptCount = diag.cspExemptCount || 0;
           const cspRuleCount = rules.filter(r => r.id === 2100).length;
 
@@ -3059,9 +3060,11 @@ document.addEventListener('DOMContentLoaded', () => {
             let scope = 'Built-in Supply-Chain';
             if (r.id === 2100) scope = 'Dynamic CSP';
             else if (r.id === 2201 || r.id === 2202) scope = 'Header/Referrer Sanitization';
+            else if (r.id === 2301) scope = 'Risky Download Guard';
             else if (r.id >= 4000) scope = 'Navigation/SaaS Block';
             else if (r.id >= 3000) scope = 'Custom Script Block';
-            return `Rule #${r.id} (${scope}): ${r.action.type.toUpperCase()} [${(r.condition && r.condition.urlFilter) || '*'}]`;
+            const filterExpr = (r.condition && (r.condition.urlFilter || r.condition.regexFilter)) || '*';
+            return `Rule #${r.id} (${scope}): ${r.action.type.toUpperCase()} [${filterExpr}]`;
           };
 
           dnrAuditResultBox.className = 'audit-verify-alert success';
@@ -3077,6 +3080,7 @@ document.addEventListener('DOMContentLoaded', () => {
                   ' | Navigation/SaaS Blocks: ', { strong: String(navBlockCount) },
                   ' | Header Sanitization: ', { strong: String(headerSanitizeCount) },
                   ` (${diag.referrerSanitizeMode || 'cross_origin_strip'})`,
+                  ' | Download Shield Rules: ', { strong: String(downloadShieldCount) },
                   ' | CSP Rules: ', { strong: String(cspRuleCount) },
                   ` (${diag.cspMode}, ${cspExemptCount} exempt)`
                 ]
