@@ -178,4 +178,31 @@ test.describe('BrowseClean MV3 Extension E2E', () => {
       await fleetApp.close();
     }
   });
+
+  test('Zero-Trust Lockdown engages Risky Download DNR rule #2301 and locks Popup download toggle', async () => {
+    const page = await context.newPage();
+    try {
+      await page.goto(`chrome-extension://${extensionId}/options.html`, { waitUntil: 'domcontentloaded' });
+      await page.locator('.nav-link[data-tab="backup"]').click();
+      await expect(page.locator('#toggleLockdownBtn')).toBeVisible();
+
+      await page.locator('#toggleLockdownBtn').click();
+      await expect(page.locator('#lockdownStatusVal')).toContainText('LOCKDOWN');
+
+      await page.locator('#auditDnrBtn').click();
+      await expect(page.locator('#dnrAuditResultBox')).toContainText('Rule #2301 (Risky Download Guard)');
+
+      const popupPage = await context.newPage();
+      await popupPage.goto(`chrome-extension://${extensionId}/popup.html`, { waitUntil: 'domcontentloaded' });
+      await expect(popupPage.locator('#lockdownBanner')).toBeVisible();
+      await expect(popupPage.locator('#toggleRiskyDownloads')).toBeDisabled();
+      await expect(popupPage.locator('#toggleRiskyDownloads')).toBeChecked();
+      await popupPage.close();
+
+      await page.locator('#toggleLockdownBtn').click();
+      await expect(page.locator('#lockdownStatusVal')).toContainText('Standard');
+    } finally {
+      await page.close();
+    }
+  });
 });
