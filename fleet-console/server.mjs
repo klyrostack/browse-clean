@@ -285,7 +285,9 @@ export function createFleetConsoleServer(options = {}) {
     res.writeHead(200, {
       'Content-Type': contentType,
       'X-Content-Type-Options': 'nosniff',
-      'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'self'"
+      'X-Frame-Options': 'DENY',
+      'Referrer-Policy': 'no-referrer',
+      'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
     });
     res.end(fs.readFileSync(filePath));
   }
@@ -298,8 +300,10 @@ export function createFleetConsoleServer(options = {}) {
       sendJson(res, 200, {
         ok: true,
         service: 'browseclean-fleet-console',
+        version: '1.2.0',
         endpointsTracked: endpoints.length,
-        activeDrifts: endpoints.filter((e) => e.status === 'drift_detected' || !e.auditChainValid).length
+        activeDrifts: endpoints.filter((e) => e.status === 'drift_detected' || !e.auditChainValid).length,
+        lockedDownEndpoints: endpoints.filter((e) => e.lockdownActive).length
       });
       return;
     }
@@ -410,4 +414,9 @@ if (isCliRun) {
   consoleApp.listen().then((addr) => {
     console.log(`BrowseClean Central Fleet Console listening on http://${addr.address}:${addr.port}`);
   });
+  const shutdown = () => {
+    consoleApp.close().then(() => process.exit(0));
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
 }
