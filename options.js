@@ -1215,6 +1215,76 @@ document.addEventListener('DOMContentLoaded', () => {
     a.remove();
   });
 
+  function sanitizeImportedSettings(rawPayload, baseDefaults, locked) {
+    if (!rawPayload || typeof rawPayload !== 'object' || Array.isArray(rawPayload)) {
+      throw new Error('Invalid settings object');
+    }
+    const forbidden = new Set(['__proto__', 'constructor', 'prototype']);
+    const lockedSet = new Set(Array.isArray(locked) ? locked : []);
+    const enumSets = {
+      cspMode: new Set(['standard', 'strict']),
+      dlpEnforcementMode: new Set(['block', 'audit', 'warn']),
+      referrerSanitizeMode: new Set(['cross_origin_strip', 'strict_all_strip', 'origin_only']),
+      webRtcPolicyMode: new Set(['default_public_interface_only', 'disable_non_proxied_udp']),
+      siemFormat: new Set(['ecs_json', 'cef', 'syslog_json'])
+    };
+    const intBounds = {
+      siemBatchSize: [1, 1000],
+      postureHeartbeatMinutes: [1, 1440],
+      fleetPolicySyncMinutes: [1, 1440]
+    };
+    const sanitized = {};
+    const skippedLocked = [];
+
+    Object.keys(rawPayload).forEach((key) => {
+      if (forbidden.has(key) || !Object.prototype.hasOwnProperty.call(baseDefaults, key)) return;
+      if (lockedSet.has(key)) {
+        skippedLocked.push(key);
+        return;
+      }
+      const val = rawPayload[key];
+      const defVal = baseDefaults[key];
+
+      if (typeof defVal === 'boolean') {
+        if (typeof val === 'boolean') sanitized[key] = val;
+      } else if (Object.prototype.hasOwnProperty.call(intBounds, key)) {
+        const parsed = parseInt(val, 10);
+        const [minV, maxV] = intBounds[key];
+        if (Number.isFinite(parsed) && parsed >= minV && parsed <= maxV) {
+          sanitized[key] = parsed;
+        }
+      } else if (Object.prototype.hasOwnProperty.call(enumSets, key)) {
+        if (typeof val === 'string' && enumSets[key].has(val)) {
+          sanitized[key] = val;
+        }
+      } else if (key === 'customSelectors') {
+        if (Array.isArray(val)) {
+          sanitized[key] = val
+            .filter((item) => item && typeof item === 'object' && typeof item.selector === 'string' && item.selector.trim())
+            .map((item) => ({
+              domain: typeof item.domain === 'string' ? item.domain.trim().toLowerCase() : '',
+              selector: item.selector.trim()
+            }));
+        }
+      } else if (Array.isArray(defVal)) {
+        if (Array.isArray(val)) {
+          sanitized[key] = Array.from(new Set(
+            val.filter((s) => typeof s === 'string').map((s) => s.trim()).filter(Boolean)
+          ));
+        }
+      } else if (typeof defVal === 'string') {
+        if (typeof val === 'string') {
+          sanitized[key] = val;
+        }
+      }
+    });
+
+    if (Object.keys(sanitized).length === 0 && skippedLocked.length === 0) {
+      throw new Error('No recognized BrowseClean configuration keys found');
+    }
+    return { sanitized, skippedLocked };
+  }
+
   // Import JSON
   importBtn.addEventListener('click', async () => {
     const authorized = await verifyAdminStepUp();
@@ -1235,14 +1305,15 @@ document.addEventListener('DOMContentLoaded', () => {
         const settingsPayload = (imported && imported.snapshotType === 'policy_snapshot' && imported.settings)
           ? imported.settings
           : imported;
-        if (!settingsPayload || typeof settingsPayload !== 'object' || Array.isArray(settingsPayload)) {
-          throw new Error('Invalid settings object');
-        }
-        currentSettings = Object.assign(currentSettings, settingsPayload);
+        const { sanitized, skippedLocked } = sanitizeImportedSettings(settingsPayload, currentSettings, lockedKeys);
+        currentSettings = Object.assign(currentSettings, sanitized);
         saveSettings();
         loadSettings();
+        if (skippedLocked.length > 0) {
+          alert(`Configuration imported. ${skippedLocked.length} enterprise-locked key(s) remained enforced by policy.`);
+        }
       } catch (err) {
-        alert('Invalid configuration file.');
+        alert(`Invalid configuration file: ${err.message}`);
       }
     };
     reader.readAsText(file);
@@ -1642,6 +1713,14 @@ document.addEventListener('DOMContentLoaded', () => {
       webRtcPolicyMode: 'default_public_interface_only',
       siemFormat: 'ecs_json'
     };
+    const booleanDefaults = {
+      siemForwarding: false,
+      strictLockdownMode: false,
+      autoLockdownOnCriticalThreat: false,
+      webAuthnAdminLock: false,
+      blockRiskyDownloads: false,
+      fleetPolicySync: false
+    };
     schemaKeys.forEach((k) => {
       if (Object.prototype.hasOwnProperty.call(arrayFallbacks, k)) {
         policyPayload[k] = (Array.isArray(currentSettings[k]) && currentSettings[k].length > 0)
@@ -1654,7 +1733,8 @@ document.addEventListener('DOMContentLoaded', () => {
       } else if (['siemEndpoint', 'siemAuthHeader', 'fleetPolicyUrl', 'fleetPolicyPublicKeyJwk'].includes(k)) {
         policyPayload[k] = currentSettings[k] || '';
       } else {
-        policyPayload[k] = currentSettings[k] !== undefined ? Boolean(currentSettings[k]) : true;
+        const fallbackBool = Object.prototype.hasOwnProperty.call(booleanDefaults, k) ? booleanDefaults[k] : true;
+        policyPayload[k] = currentSettings[k] !== undefined ? Boolean(currentSettings[k]) : fallbackBool;
       }
     });
     if (!policyPayload.whitelistedDomains) {
