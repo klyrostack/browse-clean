@@ -1152,7 +1152,9 @@
     const custom = Array.isArray(config.riskyDownloadExtensions)
       ? config.riskyDownloadExtensions.map((e) => String(e || '').trim().toLowerCase().replace(/^\.+/, '')).filter(Boolean)
       : [];
-    return custom.length > 0 ? Array.from(new Set(custom)) : DEFAULT_RISKY_DOWNLOAD_EXTS;
+    return custom.length > 0
+      ? Array.from(new Set(DEFAULT_RISKY_DOWNLOAD_EXTS.concat(custom)))
+      : DEFAULT_RISKY_DOWNLOAD_EXTS;
   }
 
   function extractDownloadExtension(anchor) {
@@ -1285,11 +1287,19 @@
   /**
    * 9. Custom User Selectors
    */
+  function hostnameMatchesRuleDomain(hostname, ruleDomain) {
+    const cleanHost = String(hostname || '').trim().toLowerCase();
+    const cleanRule = String(ruleDomain || '').trim().toLowerCase().replace(/^\.+/, '');
+    if (!cleanRule) return true;
+    return cleanHost === cleanRule || cleanHost.endsWith('.' + cleanRule);
+  }
+
   function sweepCustomSelectors() {
     if (!config.customSelectors || !config.customSelectors.length) return;
     config.customSelectors.forEach(rule => {
       try {
-        if (!rule.domain || currentHostname.includes(rule.domain.toLowerCase())) {
+        if (!rule || !rule.selector) return;
+        if (hostnameMatchesRuleDomain(currentHostname, rule.domain)) {
           const els = document.querySelectorAll(rule.selector);
           els.forEach(el => eradicateElement(el, 'custom-rule'));
         }
@@ -1434,11 +1444,22 @@
         // Persist to customSelectors
         if (selector) {
           chrome.storage.local.get(['settings'], (res) => {
-            const current = res.settings || config;
-            if (!current.customSelectors) current.customSelectors = [];
-            current.customSelectors.push({ domain: currentHostname, selector: selector });
-            chrome.storage.local.set({ settings: current });
-            config = current;
+            const baseLocal = (res && res.settings && typeof res.settings === 'object' && !Array.isArray(res.settings))
+              ? Object.assign({}, res.settings)
+              : {};
+            const existingLocal = Array.isArray(baseLocal.customSelectors) ? baseLocal.customSelectors.slice() : [];
+            const alreadyStored = existingLocal.some((r) => r && r.domain === currentHostname && r.selector === selector);
+            if (!alreadyStored) {
+              existingLocal.push({ domain: currentHostname, selector: selector });
+            }
+            baseLocal.customSelectors = existingLocal;
+            chrome.storage.local.set({ settings: baseLocal });
+
+            const existingActive = Array.isArray(config.customSelectors) ? config.customSelectors.slice() : [];
+            if (!existingActive.some((r) => r && r.domain === currentHostname && r.selector === selector)) {
+              existingActive.push({ domain: currentHostname, selector: selector });
+            }
+            config.customSelectors = existingActive;
           });
         }
       }
