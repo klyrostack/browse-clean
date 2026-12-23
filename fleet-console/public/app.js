@@ -147,10 +147,23 @@
     }
   }
 
+  async function readJsonSafe(res) {
+    const rawText = await res.text();
+    if (!rawText) return {};
+    try {
+      return JSON.parse(rawText);
+    } catch {
+      return { error: rawText.slice(0, 180) || `HTTP ${res.status}` };
+    }
+  }
+
   async function refreshSummary() {
     try {
       const res = await fetch('/api/v1/fleet/summary');
-      const data = await res.json();
+      const data = await readJsonSafe(res);
+      if (!res.ok) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
       kpiTotal.textContent = String(data.counts?.totalEndpoints ?? 0);
       kpiHealthy.textContent = String(data.counts?.healthy ?? 0);
       kpiHealed.textContent = String(data.counts?.healed ?? 0);
@@ -197,6 +210,9 @@
     publishStatusBox.hidden = false;
     try {
       const parsedPolicy = JSON.parse(policyJsonEditor.value);
+      if (!parsedPolicy || typeof parsedPolicy !== 'object' || Array.isArray(parsedPolicy)) {
+        throw new Error('Policy payload must be a JSON object.');
+      }
       const headers = { 'Content-Type': 'application/json' };
       const token = tokenInput.value.trim();
       if (token) headers.Authorization = `Bearer ${token}`;
@@ -209,7 +225,7 @@
           note: policyNoteInput.value.trim()
         })
       });
-      const data = await res.json();
+      const data = await readJsonSafe(res);
       if (!res.ok) {
         publishStatusBox.className = 'status-banner danger';
         publishStatusBox.textContent = data.error || `HTTP ${res.status}`;
@@ -232,7 +248,8 @@
       try {
         let basePolicy = {};
         try {
-          basePolicy = JSON.parse(policyJsonEditor.value || '{}');
+          const parsedBase = JSON.parse(policyJsonEditor.value || '{}');
+          basePolicy = (parsedBase && typeof parsedBase === 'object' && !Array.isArray(parsedBase)) ? parsedBase : {};
         } catch {
           basePolicy = {};
         }
@@ -255,7 +272,7 @@
             note: policyNoteInput.value.trim() || 'Emergency Zero-Trust Fleet Lockdown'
           })
         });
-        const data = await res.json();
+        const data = await readJsonSafe(res);
         if (!res.ok) {
           publishStatusBox.className = 'status-banner danger';
           publishStatusBox.textContent = data.error || `HTTP ${res.status}`;
