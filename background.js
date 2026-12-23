@@ -2186,8 +2186,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.action === 'clearAuditLog') {
-    chrome.storage.local.set({ auditLog: [], auditRootHash: GENESIS_HASH }, () => {
-      sendResponse({ cleared: true });
+    auditWriteQueue = auditWriteQueue.then(() => new Promise((resolve) => {
+      chrome.storage.local.set({ auditLog: [], auditRootHash: GENESIS_HASH }, () => {
+        sendResponse({ cleared: true });
+        resolve();
+      });
+    })).catch(() => {
+      sendResponse({ cleared: false });
     });
     return true;
   }
