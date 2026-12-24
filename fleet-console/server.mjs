@@ -78,13 +78,48 @@ function parseIngestEvents(rawText) {
   return events;
 }
 
+function loadOrCreateSigningKeyPair(options = {}, dataFile = '') {
+  const inlinePem = options.privateKeyPem || process.env.FLEET_PRIVATE_KEY_PEM || '';
+  if (inlinePem) {
+    const privateKey = crypto.createPrivateKey(inlinePem);
+    const publicKey = crypto.createPublicKey(privateKey);
+    if (privateKey.asymmetricKeyType !== 'ec') {
+      throw new Error('Fleet Console signing key must be an ECDSA P-256 private key');
+    }
+    return { privateKey, publicKey, persistent: true };
+  }
+
+  const keyFile = options.keyFile || process.env.FLEET_KEY_FILE || (dataFile ? `${dataFile}.signing-key.pem` : '');
+  if (keyFile && fs.existsSync(keyFile)) {
+    const privateKey = crypto.createPrivateKey(fs.readFileSync(keyFile, 'utf8'));
+    const publicKey = crypto.createPublicKey(privateKey);
+    if (privateKey.asymmetricKeyType !== 'ec') {
+      throw new Error(`Signing key at ${keyFile} must be an ECDSA P-256 private key`);
+    }
+    return { privateKey, publicKey, persistent: true };
+  }
+
+  const kp = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  if (keyFile) {
+    try {
+      fs.mkdirSync(path.dirname(keyFile), { recursive: true });
+      const pem = kp.privateKey.export({ type: 'pkcs8', format: 'pem' });
+      fs.writeFileSync(keyFile, pem, { encoding: 'utf8', mode: 0o600 });
+      return { privateKey: kp.privateKey, publicKey: kp.publicKey, persistent: true };
+    } catch {
+      return { privateKey: kp.privateKey, publicKey: kp.publicKey, persistent: false };
+    }
+  }
+  return { privateKey: kp.privateKey, publicKey: kp.publicKey, persistent: false };
+}
+
 export function createFleetConsoleServer(options = {}) {
   const authToken = options.authToken !== undefined
     ? options.authToken
     : (process.env.FLEET_AUTH_TOKEN || '');
   const dataFile = options.dataFile || process.env.FLEET_DATA_FILE || '';
 
-  const kp = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const kp = loadOrCreateSigningKeyPair(options, dataFile);
   const publicKeyJwk = kp.publicKey.export({ format: 'jwk' });
   const spkiDer = kp.publicKey.export({ type: 'spki', format: 'der' });
   const spkiFingerprint = crypto.createHash('sha256').update(spkiDer).digest('hex');
