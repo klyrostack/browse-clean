@@ -54,9 +54,9 @@ BrowseClean requests the minimum permissions required to function locally:
 | `declarativeNetRequest` | Enforces dynamic socket-level network blocking of third-party session scrapers, cryptojackers, and exfiltrators before network packets reach the renderer, and modifies HTTP response headers for dynamic CSP injection. |
 | `alarms` | Schedules periodic Manifest V3 background heartbeats (`chrome.alarms`) for endpoint posture reporting and automated policy drift verification. |
 
-Host permissions (`http://*/*`, `https://*/*`) permit declarative header modification (CSP hardening) and dynamic rule evaluation across web traffic.
+Host permissions (`http://*/*`, `https://*/*`) permit declarative header modification (CSP hardening, cross-site header stripping) and dynamic rule evaluation across web traffic.
 
-The extension contains **zero** network requests (`fetch`, `XMLHttpRequest`, `WebSocket`, or analytics beacons).
+By default, the extension makes **zero** outbound network requests (`fetch`, `XMLHttpRequest`, `WebSocket`, or analytics beacons). Outbound HTTPS requests occur **only** when explicitly enabled by the user or IT administrator for optional SIEM log forwarding (`siemForwarding`), Posture Heartbeat streaming (`streamPostureToSiem`), or Signed Fleet Policy Sync (`fleetPolicySync`) to their configured collector/controller endpoint.
 
 ---
 
@@ -296,7 +296,7 @@ BrowseClean implements **Declarative Supply-Chain Defense & Dynamic CSP Hardenin
 
 ## Fleet Governance, Zero-Trust Lockdown & Support Diagnostics
 
-- **Signed Fleet Policy Sync & ECDSA Pinning (`fleet-console/`)**: Endpoints pull signed policy envelopes (`browseclean-fleet-policy-v1`) over HTTPS on a `chrome.alarms` schedule, fail-closed verifying ECDSA-P256-SHA256 signatures against a pinned public JWK and rejecting payload tampering or timestamp rollbacks.
+- **Signed Fleet Policy Sync & ECDSA Pinning (`fleet-console/`)**: Endpoints pull signed policy envelopes (`browseclean-fleet-policy-v1`) over HTTPS on a `chrome.alarms` schedule, fail-closed verifying ECDSA-P256-SHA256 signatures against a pinned public JWK and rejecting payload tampering or timestamp rollbacks. The self-hosted Fleet Console supports persistent state via `FLEET_DATA_FILE` and persistent ECDSA signing keys via `FLEET_KEY_FILE` or `FLEET_PRIVATE_KEY_PEM` (auto-saved alongside `FLEET_DATA_FILE` when enabled).
 - **Zero-Trust Endpoint Lockdown & Auto-Quarantine (`strictLockdownMode`, `autoLockdownOnCriticalThreat`)**: Engages maximum browser isolation (`disable_non_proxied_udp` WebRTC policy, `strict` Trusted Types CSP, global header sanitization, mandatory DLP blocking, and risky download blocking) manually or automatically when a tampered SHA-256 audit chain is detected.
 - **One-Click Sanitized Support Bundle**: Exports IT diagnostic JSON from Options with SIEM auth tokens, URL path/query credentials, raw regex patterns, domain lists, PAM hashes, and `auditTrail` browsing history stripped.
 
