@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { REPO_ROOT } from '../helpers/chrome-mock.mjs';
+import { createFleetConsoleServer } from '../../fleet-console/server.mjs';
 
 function createEngineHarnessForTest(opts = {}) {
   const code = fs.readFileSync(path.join(REPO_ROOT, 'engine.js'), 'utf8');
@@ -543,4 +545,39 @@ test('background.js serializes clearAuditLog on auditWriteQueue so concurrent wr
   await Promise.all([p1, p2]);
 
   assert.equal(localStore.auditLog.length, 0, 'clearAuditLog must wait behind in-flight recordAuditLog and leave ledger empty');
+});
+
+test('fleet-console/server.mjs persists ECDSA P-256 signing key and policy state across restarts', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bc-fleet-key-'));
+  const dataFile = path.join(tmpDir, 'fleet-state.json');
+
+  try {
+    const server1 = createFleetConsoleServer({ authToken: 'fleet-secret', dataFile });
+    const addr1 = await server1.listen(0, '127.0.0.1');
+    const pk1 = await (await fetch(`http://127.0.0.1:${addr1.port}/api/v1/policy/public-key`)).json();
+
+    const pubRes = await fetch(`http://127.0.0.1:${addr1.port}/api/v1/policy`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer fleet-secret' },
+      body: JSON.stringify({ note: 'Persistent rev', policy: { cspMode: 'strict' } })
+    });
+    assert.equal(pubRes.status, 200);
+    await server1.close();
+
+    const server2 = createFleetConsoleServer({ authToken: 'fleet-secret', dataFile });
+    const addr2 = await server2.listen(0, '127.0.0.1');
+    try {
+      const pk2 = await (await fetch(`http://127.0.0.1:${addr2.port}/api/v1/policy/public-key`)).json();
+      const policy2 = await (await fetch(`http://127.0.0.1:${addr2.port}/api/v1/policy`)).json();
+      assert.equal(pk2.keyId, pk1.keyId, 'keyId must persist across restarts');
+      assert.equal(pk2.spkiFingerprint, pk1.spkiFingerprint, 'spkiFingerprint must persist across restarts');
+      assert.deepEqual(pk2.publicKeyJwk, pk1.publicKeyJwk);
+      assert.equal(policy2.revision, 2);
+      assert.equal(policy2.attestation.keyId, pk1.keyId);
+    } finally {
+      await server2.close();
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
