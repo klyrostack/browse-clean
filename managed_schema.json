@@ -210,6 +210,16 @@
       "type": "string",
       "enum": ["cross_origin_strip", "strict_all_strip"]
     },
+    "antiClickjacking": {
+      "title": "Anti-Clickjacking Frame Shield (frame-ancestors 'self')",
+      "description": "Enforce socket-layer Content-Security-Policy: frame-ancestors 'self' headers via declarativeNetRequest on HTTP/HTTPS frames (excluding whitelisted and cspExemptDomains) to prevent UI redressing and clickjacking attacks.",
+      "type": "boolean"
+    },
+    "linkSafetyShield": {
+      "title": "Deceptive Link & Reverse-Tabnabbing Guard",
+      "description": "Automatically harden target=\"_blank\" links with rel=\"noopener noreferrer\", sanitize cross-origin window.opener/window.open targets, and block deceptive data:text/html, vbscript:, Punycode, and homoglyph phishing links before navigation.",
+      "type": "boolean"
+    },
     "blockRiskyDownloads": {
       "title": "Block High-Risk Executable & Key Downloads",
       "description": "Enforce socket-layer declarativeNetRequest blocking and anchor intercept for high-risk executables, scripts, installers, and private key files (.exe, .msi, .ps1, .pem, .key, .pfx).",
