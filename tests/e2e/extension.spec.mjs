@@ -95,6 +95,8 @@ test.describe('BrowseClean MV3 Extension E2E', () => {
     page.on('pageerror', (err) => errors.push(err.message));
 
     await page.goto(`chrome-extension://${extensionId}/options.html`, { waitUntil: 'domcontentloaded' });
+    await expect(page.locator('#opt-anti-clickjacking')).toBeAttached();
+    await expect(page.locator('#opt-link-safety')).toBeChecked();
     await page.locator('.nav-link[data-tab="backup"]').click();
     await expect(page.locator('#runPostureCheckBtn')).toBeVisible();
     await page.locator('#runPostureCheckBtn').click();
@@ -147,6 +149,8 @@ test.describe('BrowseClean MV3 Extension E2E', () => {
     expect(fetchOutcome).toMatch(/BrowseClean DLP blocked/);
 
     await page.goto(`chrome-extension://${extensionId}/options.html`, { waitUntil: 'domcontentloaded' });
+    await expect(page.locator('#opt-anti-clickjacking')).toBeAttached();
+    await expect(page.locator('#opt-link-safety')).toBeChecked();
     await page.locator('.nav-link[data-tab="backup"]').click();
     await page.locator('#auditDnrBtn').click();
     await expect(page.locator('#dnrAuditResultBox')).toContainText('Declarative Net Request Engine Verified');
@@ -191,6 +195,7 @@ test.describe('BrowseClean MV3 Extension E2E', () => {
 
       await page.locator('#auditDnrBtn').click();
       await expect(page.locator('#dnrAuditResultBox')).toContainText('Rule #2301 (Risky Download Guard)');
+      await expect(page.locator('#dnrAuditResultBox')).toContainText('Rule #2401 (Anti-Clickjacking Frame Shield)');
 
       const popupPage = await context.newPage();
       await popupPage.goto(`chrome-extension://${extensionId}/popup.html`, { waitUntil: 'domcontentloaded' });
