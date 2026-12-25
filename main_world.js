@@ -34,6 +34,8 @@
     antiTamperDlp: true,
     blockWebRtcLeak: true,
     uploadPasteDlp: true,
+    linkSafetyShield: true,
+    antiClickjacking: false,
     dlpEnforcementMode: 'block',
     dlpCustomPatterns: [],
     whitelistedDomains: []
@@ -653,6 +655,57 @@
     }
   }
 
+  function isDangerousPopupUri(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return false;
+    const normalized = rawUrl.replace(/[\u0000-\u001F\u007F\s]+/g, '').toLowerCase();
+    return /^(?:data:(?:text\/html|image\/svg\+xml|application\/xhtml\+xml)|vbscript:)/.test(normalized);
+  }
+
+  function installLinkTargetGuard() {
+    if (window.__bc_link_guard_active || typeof window.open !== 'function') return;
+    window.__bc_link_guard_active = true;
+
+    const origOpen = window.open;
+    window.open = function (url, target, windowFeatures) {
+      if (state.active && state.linkSafetyShield && !isHostWhitelisted()) {
+        const urlStr = url === undefined || url === null ? '' : String(url);
+        if (isDangerousPopupUri(urlStr)) {
+          try {
+            window.dispatchEvent(new CustomEvent('__bc_link_shield_event', {
+              detail: JSON.stringify({
+                action: 'window_open_dangerous_uri',
+                details: `Blocked dangerous window.open URI scheme on ${currentHostname || 'page'}`
+              })
+            }));
+          } catch (e) {}
+          return null;
+        }
+
+        let isCrossOrigin = false;
+        if (urlStr) {
+          try {
+            const parsed = new URL(urlStr, (window.location && window.location.href) || 'https://localhost/');
+            if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname.toLowerCase() !== currentHostname) {
+              isCrossOrigin = true;
+            }
+          } catch (e) {}
+        }
+
+        if (isCrossOrigin) {
+          const tokens = String(windowFeatures || '')
+            .split(',')
+            .map((t) => t.trim())
+            .filter(Boolean);
+          const lowerSet = new Set(tokens.map((t) => t.toLowerCase()));
+          if (!lowerSet.has('noopener')) tokens.push('noopener');
+          if (!lowerSet.has('noreferrer')) tokens.push('noreferrer');
+          return origOpen.call(this, url, target, tokens.join(','));
+        }
+      }
+      return origOpen.apply(this, arguments);
+    };
+  }
+
   // Receive configuration updates from isolated-world engine.js
   window.addEventListener('__bc_config_sync', (e) => {
     try {
@@ -677,6 +730,7 @@
         applySessionSpyStubs();
         installWebRtcShield();
         installNetworkExfiltrationGuard();
+        installLinkTargetGuard();
       }
     } catch (err) {}
   });
@@ -686,5 +740,6 @@
     applySessionSpyStubs();
     installWebRtcShield();
     installNetworkExfiltrationGuard();
+    installLinkTargetGuard();
   }
 })();
