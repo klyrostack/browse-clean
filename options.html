@@ -240,6 +240,27 @@
                 <option value="strict_all_strip">Strict Global Strip (+ Removes Accept-CH)</option>
               </select>
             </div>
+            <div style="display: flex; align-items: center; justify-content: space-between; width: 100%; margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--border-subtle);">
+              <div class="row-meta">
+                <span class="row-title" style="font-size: 13px;">Anti-Clickjacking Frame Shield (frame-ancestors &apos;self&apos;)</span>
+                <span class="row-desc" style="font-size: 11px;">Appends declarative Content-Security-Policy frame-ancestors &apos;self&apos; response headers at the socket layer (Rule #2401) to prevent UI redressing and clickjacking attacks.</span>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="opt-anti-clickjacking">
+                <span class="slider"></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="row">
+            <div class="row-meta">
+              <span class="row-title">Deceptive Link &amp; Reverse-Tabnabbing Guard</span>
+              <span class="row-desc">Automatically hardens external target=&quot;_blank&quot; links with rel=&quot;noopener noreferrer&quot;, sanitizes cross-origin window.open calls, and blocks data:text/html, vbscript:, and Punycode/homoglyph phishing links before navigation.</span>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="opt-link-safety" checked>
+              <span class="slider"></span>
+            </label>
           </div>
 
           <div class="row">
@@ -494,6 +515,7 @@
                   <option value="lockdown">Lockdown</option>
                   <option value="formDlp">Upload/Paste DLP</option>
                   <option value="riskyDownload">Risky Downloads</option>
+                  <option value="linkShield">Link &amp; Tabnabbing Guard</option>
                   <option value="phishing">Phishing Spoofs</option>
                   <option value="policySync">Fleet Policy Sync</option>
                   <option value="posture">Posture &amp; Drift</option>
