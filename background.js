@@ -44,6 +44,8 @@ const DEFAULT_SETTINGS = {
   cspMode: 'standard',
   stripCrossSiteHeaders: true,
   referrerSanitizeMode: 'cross_origin_strip',
+  antiClickjacking: false,
+  linkSafetyShield: true,
   blockRiskyDownloads: false,
   riskyDownloadExtensions: [],
   fleetPolicySync: false,
@@ -121,6 +123,7 @@ const FLEET_POLICY_ALLOWED_KEYS = [
   'strictLockdownMode', 'autoLockdownOnCriticalThreat',
   'webAuthnAdminLock', 'declarativeSupplyChain', 'dynamicCspHardening', 'cspMode',
   'stripCrossSiteHeaders', 'referrerSanitizeMode',
+  'antiClickjacking', 'linkSafetyShield',
   'blockRiskyDownloads', 'riskyDownloadExtensions',
   'blockedScriptDomains', 'blockedNavigationDomains', 'cspExemptDomains', 'whitelistedDomains'
 ];
@@ -189,6 +192,8 @@ const LOCKDOWN_HARDENED_POLICY = {
   cspMode: 'strict',
   stripCrossSiteHeaders: true,
   referrerSanitizeMode: 'strict_all_strip',
+  antiClickjacking: true,
+  linkSafetyShield: true,
   blockRiskyDownloads: true
 };
 
@@ -310,7 +315,7 @@ const SUPPLY_CHAIN_BLOCK_PATTERNS = [
   { id: 2010, pattern: '||inspectlet.com^', label: 'Inspectlet Form Logger' }
 ];
 
-const DNR_RULE_IDS = [2001, 2002, 2003, 2004, 2005, 2006, 2007, 2008, 2009, 2010, 2100, 2201, 2202, 2301];
+const DNR_RULE_IDS = [2001, 2002, 2003, 2004, 2005, 2006, 2007, 2008, 2009, 2010, 2100, 2201, 2202, 2301, 2401];
 const DEFAULT_RISKY_DOWNLOAD_EXTENSIONS = [
   'exe', 'msi', 'bat', 'cmd', 'ps1', 'vbs', 'hta', 'scr',
   'dmg', 'pkg', 'iso', 'sh', 'pem', 'key', 'p12', 'pfx', 'kdbx'
@@ -400,6 +405,7 @@ function syncDeclarativeSupplyChainRules(settings, whitelistedDomains, logPolicy
     cspMode: settings.cspMode || 'standard',
     stripCrossSiteHeaders: !!settings.stripCrossSiteHeaders,
     referrerSanitizeMode: settings.referrerSanitizeMode || 'cross_origin_strip',
+    antiClickjacking: !!settings.antiClickjacking,
     blockRiskyDownloads: !!settings.blockRiskyDownloads,
     riskyDownloadExts: riskyDownloadExts.slice().sort(),
     whitelist: whitelist.slice().sort(),
@@ -583,6 +589,36 @@ function syncDeclarativeSupplyChainRules(settings, whitelistedDomains, logPolicy
     });
   }
 
+  // 7. Anti-Clickjacking Frame Shield (ID 2401)
+  if (settings.antiClickjacking) {
+    const clickjackExclusions = Array.from(new Set([...whitelist, ...cspExempt]));
+    const frameCondition = {
+      urlFilter: '|http',
+      resourceTypes: ['main_frame', 'sub_frame']
+    };
+    if (whitelist.length > 0) {
+      frameCondition.excludedInitiatorDomains = whitelist;
+    }
+    if (clickjackExclusions.length > 0) {
+      frameCondition.excludedRequestDomains = clickjackExclusions;
+    }
+    newRules.push({
+      id: 2401,
+      priority: 2,
+      action: {
+        type: 'modifyHeaders',
+        responseHeaders: [
+          {
+            header: 'Content-Security-Policy',
+            operation: 'append',
+            value: "frame-ancestors 'self'"
+          }
+        ]
+      },
+      condition: frameCondition
+    });
+  }
+
   dnrSyncQueue = dnrSyncQueue.then(() => new Promise((resolve) => {
     chrome.declarativeNetRequest.getDynamicRules((existingRules) => {
       const existingIds = Array.isArray(existingRules) ? existingRules.map(r => r.id) : [];
@@ -649,6 +685,9 @@ if (chrome.declarativeNetRequest && chrome.declarativeNetRequest.onRuleMatchedDe
     } else if (ruleId === 2301) {
       action = 'risky_download_blocked';
       details = `Blocked risky executable or key download at socket layer (${host})`;
+    } else if (ruleId === 2401) {
+      action = 'clickjacking_frame_shield_enforced';
+      details = `Enforced CSP frame-ancestors 'self' response header (${host})`;
     } else if (matched) {
       details = `Blocked ${matched.label} (${matched.pattern})`;
     }
@@ -679,6 +718,9 @@ function computeExpectedDnrRuleIds(settings) {
   }
   if (settings.blockRiskyDownloads) {
     ids.push(2301);
+  }
+  if (settings.antiClickjacking) {
+    ids.push(2401);
   }
   return ids;
 }
@@ -1197,6 +1239,7 @@ const SIEM_NAME_MAP = {
   adminAuth: 'Zero-Trust WebAuthn Admin Authentication',
   supplyChain: 'Declarative Supply-Chain Shield',
   riskyDownload: 'Enterprise Risky Download Guard',
+  linkShield: 'Deceptive Link & Tabnabbing Guard',
   posture: 'Endpoint Posture & Policy Drift Monitor',
   policySync: 'Signed Fleet Policy Verification',
   lockdown: 'Zero-Trust Endpoint Lockdown Shield',
@@ -1208,6 +1251,7 @@ const SIEM_SEVERITY_MAP = {
   phishing: 9,
   formDlp: 8,
   riskyDownload: 8,
+  linkShield: 8,
   antiTamper: 7,
   adminAuth: 8,
   policySync: 6,
@@ -1226,6 +1270,7 @@ function formatAsEcs(entry) {
     antiTamper: { category: ['host', 'security'], type: ['tampering', 'denied'], risk: 80, severity: 4 },
     formDlp: { category: ['data', 'security'], type: ['exfiltration', 'denied'], risk: 90, severity: 5 },
     riskyDownload: { category: ['file', 'malware', 'security'], type: ['creation', 'denied'], risk: 88, severity: 4 },
+    linkShield: { category: ['network', 'threat'], type: ['connection', 'denied'], risk: 85, severity: 4 },
     webRtc: { category: ['network', 'security'], type: ['connection', 'denied'], risk: 75, severity: 3 },
     phishing: { category: ['network', 'threat'], type: ['malware', 'denied'], risk: 95, severity: 5 },
     clipboardDlp: { category: ['data', 'security'], type: ['exfiltration', 'denied'], risk: 70, severity: 3 },
@@ -2571,6 +2616,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const builtinBlockRuleCount = list.filter(r => r.id >= 2001 && r.id <= 2010).length;
         const headerSanitizeRuleCount = list.filter(r => r.id === 2201 || r.id === 2202).length;
         const downloadShieldRuleCount = list.filter(r => r.id === 2301).length;
+        const clickjackingShieldRuleCount = list.filter(r => r.id === 2401).length;
         const cspExemptCount = normalizeDomainList(settings.cspExemptDomains, MAX_CUSTOM_DNR_RULES_PER_LIST).length;
 
         sendResponse({
@@ -2583,6 +2629,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           headerSanitizeRuleCount: headerSanitizeRuleCount,
           downloadShieldRuleCount: downloadShieldRuleCount,
           downloadShieldEnabled: !!settings.blockRiskyDownloads,
+          clickjackingShieldRuleCount: clickjackingShieldRuleCount,
+          antiClickjackingEnabled: !!settings.antiClickjacking,
           cspExemptCount: cspExemptCount,
           supplyChainBlocked: !!settings.declarativeSupplyChain || customScriptRuleCount > 0 || blockedNavigationRuleCount > 0,
           cspHardened: !!settings.dynamicCspHardening,
