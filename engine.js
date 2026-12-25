@@ -58,6 +58,8 @@
     dlpCustomPatterns: [],
     blockRiskyDownloads: false,
     riskyDownloadExtensions: [],
+    antiClickjacking: false,
+    linkSafetyShield: true,
     strictLockdownMode: false,
     whitelistedDomains: [],
     customSelectors: []
@@ -1213,6 +1215,129 @@
     }, true);
   }
 
+  function isDangerousLinkUri(rawHref) {
+    if (!rawHref || typeof rawHref !== 'string') return false;
+    const normalized = rawHref.replace(/[\u0000-\u001F\u007F\s]+/g, '').toLowerCase();
+    return /^(?:data:(?:text\/html|image\/svg\+xml|application\/xhtml\+xml)|vbscript:)/.test(normalized);
+  }
+
+  function ensureRelToken(anchor, requiredTokens) {
+    if (!anchor) return;
+    const existing = typeof anchor.getAttribute === 'function' ? (anchor.getAttribute('rel') || '') : (anchor.rel || '');
+    const tokens = String(existing).trim().split(/\s+/).filter(Boolean);
+    let changed = false;
+    requiredTokens.forEach((tok) => {
+      if (!tokens.some((t) => t.toLowerCase() === tok)) {
+        tokens.push(tok);
+        changed = true;
+      }
+    });
+    if (changed) {
+      const nextRel = tokens.join(' ');
+      if (typeof _nativeSetAttribute === 'function' && typeof anchor.setAttribute === 'function') {
+        try {
+          _nativeSetAttribute.call(anchor, 'rel', nextRel);
+        } catch (e) {
+          anchor.rel = nextRel;
+        }
+      } else {
+        anchor.rel = nextRel;
+      }
+    }
+  }
+
+  let openerChecked = false;
+  function neutralizeCrossOriginOpener() {
+    if (openerChecked || !isCleanActive || !config.linkSafetyShield || isWhitelistedHost()) return;
+    openerChecked = true;
+    try {
+      if (window.opener && document.referrer) {
+        const refHost = new URL(document.referrer).hostname.toLowerCase();
+        if (refHost && refHost !== currentHostname) {
+          window.opener = null;
+        }
+      }
+    } catch (e) {}
+  }
+
+  function hardenExternalLinkTargets() {
+    if (!isCleanActive || !config.linkSafetyShield || isWhitelistedHost()) return;
+    try {
+      const anchors = document.querySelectorAll('a[target="_blank"][href]');
+      anchors.forEach((anchor) => {
+        const href = typeof anchor.getAttribute === 'function' ? (anchor.getAttribute('href') || '') : (anchor.href || '');
+        if (!href) return;
+        try {
+          const parsed = new URL(href, window.location.href);
+          if (parsed.hostname && parsed.hostname.toLowerCase() !== currentHostname) {
+            ensureRelToken(anchor, ['noopener', 'noreferrer']);
+          }
+        } catch (e) {}
+      });
+    } catch (e) {}
+  }
+
+  let linkSafetyAttached = false;
+  function attachLinkSafetyShield() {
+    if (linkSafetyAttached) return;
+    linkSafetyAttached = true;
+
+    document.addEventListener('click', (e) => {
+      if (!isCleanActive || !config.linkSafetyShield || isWhitelistedHost()) return;
+      const target = e.target;
+      const anchor = target && typeof target.closest === 'function'
+        ? target.closest('a[href], area[href]')
+        : (target && target.tagName === 'A' ? target : null);
+      if (!anchor) return;
+
+      const hrefAttr = typeof anchor.getAttribute === 'function' ? (anchor.getAttribute('href') || anchor.href || '') : (anchor.href || '');
+      if (!hrefAttr) return;
+
+      if (isDangerousLinkUri(hrefAttr)) {
+        e.stopImmediatePropagation();
+        e.preventDefault();
+        blockedCount++;
+        syncStats();
+        logIntervention('linkShield', 'dangerous_uri_blocked', `Blocked dangerous executable/HTML link scheme on ${currentHostname || 'page'}`);
+        showDlpToast(
+          'BrowseClean Shield: Dangerous Link Blocked',
+          'Navigation to an inline HTML/SVG/VBScript execution link was blocked for endpoint safety.',
+          true
+        );
+        return;
+      }
+
+      try {
+        const parsed = new URL(hrefAttr, window.location.href);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          const destHost = parsed.hostname.toLowerCase();
+          if (destHost && destHost !== currentHostname && (anchor.target || '').toLowerCase() === '_blank') {
+            ensureRelToken(anchor, ['noopener', 'noreferrer']);
+          }
+          const destWhitelisted = Array.isArray(config.whitelistedDomains) && config.whitelistedDomains.some((d) => {
+            const clean = String(d || '').trim().toLowerCase();
+            return clean && (destHost === clean || destHost.endsWith('.' + clean));
+          });
+          if (!destWhitelisted && config.blockPhishingSpoofs) {
+            const spoof = detectPhishingSpoof(destHost);
+            if (spoof) {
+              e.stopImmediatePropagation();
+              e.preventDefault();
+              blockedCount++;
+              syncStats();
+              logIntervention('phishing', 'deceptive_link_blocked', `Blocked deceptive ${spoof.type} link target (${destHost})`);
+              showDlpToast(
+                'BrowseClean Phishing Shield: Deceptive Link Blocked',
+                `Blocked outbound navigation to lookalike/Punycode domain "${destHost}" (${spoof.reason}).`,
+                true
+              );
+            }
+          }
+        }
+      } catch (err) {}
+    }, true);
+  }
+
   let clipboardDlpAttached = false;
   function attachClipboardDlp() {
     if (clipboardDlpAttached) return;
@@ -1598,6 +1723,8 @@
           antiTamperDlp: !!config.antiTamperDlp,
           blockWebRtcLeak: !!config.blockWebRtcLeak,
           uploadPasteDlp: !!config.uploadPasteDlp,
+          linkSafetyShield: !!config.linkSafetyShield,
+          antiClickjacking: !!config.antiClickjacking,
           dlpEnforcementMode: config.dlpEnforcementMode || 'block',
           dlpCustomPatterns: Array.isArray(config.dlpCustomPatterns) ? config.dlpCustomPatterns : [],
           whitelistedDomains: Array.isArray(config.whitelistedDomains) ? config.whitelistedDomains : []
@@ -1745,6 +1872,22 @@
       const data = typeof e.detail === 'string' ? JSON.parse(e.detail) : e.detail;
       if (!data || !data.matchLabel) return;
       handleDlpDetection(data.vector || 'network_fetch', data.matchLabel, data.extraInfo || currentHostname);
+    } catch (err) {}
+  });
+
+  // Intercept deceptive window.open URI navigation blocks from MAIN world
+  window.addEventListener('__bc_link_shield_event', (e) => {
+    try {
+      const data = typeof e.detail === 'string' ? JSON.parse(e.detail) : e.detail;
+      if (!data) return;
+      blockedCount++;
+      syncStats();
+      logIntervention('linkShield', data.action || 'window_open_dangerous_uri', data.details || `Blocked unsafe popup URI on ${currentHostname || 'page'}`);
+      showDlpToast(
+        'BrowseClean Shield: Unsafe Popup URI Blocked',
+        data.details || 'Blocked unsafe programmatic popup navigation.',
+        true
+      );
     } catch (err) {}
   });
 
@@ -1941,6 +2084,9 @@
     attachClipboardDlp();
     attachExfiltrationDlp();
     attachDownloadRiskGuard();
+    neutralizeCrossOriginOpener();
+    hardenExternalLinkTargets();
+    attachLinkSafetyShield();
     attachViewportReclaimListener();
     reclaimViewportRealEstate();
   }
