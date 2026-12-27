@@ -220,6 +220,11 @@
       "description": "Automatically harden target=\"_blank\" links with rel=\"noopener noreferrer\", sanitize cross-origin window.opener/window.open targets, and block deceptive data:text/html, vbscript:, Punycode, and homoglyph phishing links before navigation.",
       "type": "boolean"
     },
+    "antiFingerprintShield": {
+      "title": "Anti-Fingerprinting & Hardware Surface Shield",
+      "description": "Normalize navigator hardwareConcurrency/deviceMemory entropy, mask WebGL vendor/renderer strings, perturb cross-site Canvas readback hashes, and block third-party ping beacons via declarativeNetRequest (Rule #2501).",
+      "type": "boolean"
+    },
     "blockRiskyDownloads": {
       "title": "Block High-Risk Executable & Key Downloads",
       "description": "Enforce socket-layer declarativeNetRequest blocking and anchor intercept for high-risk executables, scripts, installers, and private key files (.exe, .msi, .ps1, .pem, .key, .pfx).",
