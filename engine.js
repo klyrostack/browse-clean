@@ -60,6 +60,7 @@
     riskyDownloadExtensions: [],
     antiClickjacking: false,
     linkSafetyShield: true,
+    antiFingerprintShield: false,
     strictLockdownMode: false,
     whitelistedDomains: [],
     customSelectors: []
@@ -1725,6 +1726,7 @@
           uploadPasteDlp: !!config.uploadPasteDlp,
           linkSafetyShield: !!config.linkSafetyShield,
           antiClickjacking: !!config.antiClickjacking,
+          antiFingerprintShield: !!config.antiFingerprintShield,
           dlpEnforcementMode: config.dlpEnforcementMode || 'block',
           dlpCustomPatterns: Array.isArray(config.dlpCustomPatterns) ? config.dlpCustomPatterns : [],
           whitelistedDomains: Array.isArray(config.whitelistedDomains) ? config.whitelistedDomains : []
@@ -1888,6 +1890,17 @@
         data.details || 'Blocked unsafe programmatic popup navigation.',
         true
       );
+    } catch (err) {}
+  });
+
+  // Intercept browser fingerprinting defense events from MAIN world
+  window.addEventListener('__bc_fingerprint_event', (e) => {
+    try {
+      const data = typeof e.detail === 'string' ? JSON.parse(e.detail) : e.detail;
+      if (!data) return;
+      blockedCount++;
+      syncStats();
+      logIntervention('fingerprintShield', data.action || 'surface_hardened', data.details || `Normalized browser fingerprint surface on ${currentHostname || 'page'}`);
     } catch (err) {}
   });
 
