@@ -36,6 +36,7 @@
     uploadPasteDlp: true,
     linkSafetyShield: true,
     antiClickjacking: false,
+    antiFingerprintShield: false,
     dlpEnforcementMode: 'block',
     dlpCustomPatterns: [],
     whitelistedDomains: []
@@ -706,6 +707,147 @@
     };
   }
 
+  function shouldEnforceFingerprint() {
+    return state.active && state.antiFingerprintShield && !isHostWhitelisted();
+  }
+
+  function computeHostSeed(host) {
+    let h = 2166136261;
+    const str = String(host || 'default');
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return ((h >>> 0) % 15) + 1;
+  }
+
+  const reportedFingerprintSurfaces = new Set();
+  function dispatchFingerprintEvent(surface, action, details) {
+    if (reportedFingerprintSurfaces.has(surface)) return;
+    reportedFingerprintSurfaces.add(surface);
+    try {
+      window.dispatchEvent(new CustomEvent('__bc_fingerprint_event', {
+        detail: JSON.stringify({ surface, action, details })
+      }));
+    } catch (e) {}
+  }
+
+  function installAntiFingerprintShield() {
+    if (window.__bc_fingerprint_shield_active || !shouldEnforceFingerprint()) return;
+    window.__bc_fingerprint_shield_active = true;
+
+    const hostSeed = computeHostSeed(currentHostname);
+
+    // 1. Hardware concurrency & deviceMemory normalization
+    try {
+      const navProto = (typeof Navigator !== 'undefined' && Navigator.prototype) ? Navigator.prototype : null;
+      const targetObj = (navProto && Object.getOwnPropertyDescriptor(navProto, 'hardwareConcurrency'))
+        ? navProto
+        : (typeof navigator !== 'undefined' ? navigator : null);
+
+      if (targetObj) {
+        const hcDesc = Object.getOwnPropertyDescriptor(targetObj, 'hardwareConcurrency');
+        if (!hcDesc || hcDesc.configurable) {
+          const origHcGet = hcDesc && hcDesc.get;
+          const rawHcVal = hcDesc && 'value' in hcDesc ? hcDesc.value : undefined;
+          Object.defineProperty(targetObj, 'hardwareConcurrency', {
+            configurable: true,
+            enumerable: true,
+            get: function () {
+              const realVal = origHcGet ? origHcGet.call(this) : (rawHcVal !== undefined ? rawHcVal : 4);
+              if (shouldEnforceFingerprint() && typeof realVal === 'number') {
+                dispatchFingerprintEvent('navigator', 'navigator_entropy_clamped', `Normalized navigator hardware entropy on ${currentHostname || 'page'}`);
+                return Math.min(realVal, 4);
+              }
+              return realVal;
+            }
+          });
+        }
+
+        const dmDesc = Object.getOwnPropertyDescriptor(targetObj, 'deviceMemory');
+        if (dmDesc && dmDesc.configurable) {
+          const origDmGet = dmDesc.get;
+          const rawDmVal = 'value' in dmDesc ? dmDesc.value : undefined;
+          Object.defineProperty(targetObj, 'deviceMemory', {
+            configurable: true,
+            enumerable: true,
+            get: function () {
+              const realVal = origDmGet ? origDmGet.call(this) : rawDmVal;
+              if (shouldEnforceFingerprint() && typeof realVal === 'number') {
+                dispatchFingerprintEvent('navigator', 'navigator_entropy_clamped', `Normalized navigator hardware entropy on ${currentHostname || 'page'}`);
+                return Math.min(realVal, 4);
+              }
+              return realVal;
+            }
+          });
+        }
+      }
+    } catch (e) {}
+
+    // 2. WebGL Vendor & Renderer masking
+    const wrapWebGlProto = (ctor) => {
+      try {
+        if (!ctor || !ctor.prototype || typeof ctor.prototype.getParameter !== 'function') return;
+        const origGetParam = ctor.prototype.getParameter;
+        ctor.prototype.getParameter = function (param) {
+          if (shouldEnforceFingerprint()) {
+            if (param === 0x9245) {
+              dispatchFingerprintEvent('webgl', 'webgl_metadata_masked', `Masked WebGL vendor/renderer fingerprint on ${currentHostname || 'page'}`);
+              return 'Google Inc.';
+            }
+            if (param === 0x9246) {
+              dispatchFingerprintEvent('webgl', 'webgl_metadata_masked', `Masked WebGL vendor/renderer fingerprint on ${currentHostname || 'page'}`);
+              return 'ANGLE (Generic Enterprise GPU)';
+            }
+          }
+          return origGetParam.apply(this, arguments);
+        };
+      } catch (e) {}
+    };
+    if (typeof WebGLRenderingContext !== 'undefined') wrapWebGlProto(WebGLRenderingContext);
+    if (typeof WebGL2RenderingContext !== 'undefined') wrapWebGlProto(WebGL2RenderingContext);
+
+    // 3. Canvas 2D readback & toDataURL deterministic perturbation
+    try {
+      if (typeof CanvasRenderingContext2D !== 'undefined' && CanvasRenderingContext2D.prototype && typeof CanvasRenderingContext2D.prototype.getImageData === 'function') {
+        const origGetImageData = CanvasRenderingContext2D.prototype.getImageData;
+        CanvasRenderingContext2D.prototype.getImageData = function () {
+          const img = origGetImageData.apply(this, arguments);
+          if (shouldEnforceFingerprint() && img && img.data && img.data.length >= 4) {
+            img.data[0] = img.data[0] ^ ((hostSeed & 1) || 1);
+            dispatchFingerprintEvent('canvas', 'canvas_readback_hardened', `Perturbed Canvas 2D readback entropy on ${currentHostname || 'page'}`);
+          }
+          return img;
+        };
+      }
+
+      if (typeof HTMLCanvasElement !== 'undefined' && HTMLCanvasElement.prototype && typeof HTMLCanvasElement.prototype.toDataURL === 'function') {
+        const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
+        HTMLCanvasElement.prototype.toDataURL = function () {
+          if (shouldEnforceFingerprint() && this.width > 0 && this.height > 0 && this.width <= 4096 && this.height <= 4096) {
+            try {
+              const clone = document.createElement('canvas');
+              clone.width = this.width;
+              clone.height = this.height;
+              const cloneCtx = clone.getContext && clone.getContext('2d');
+              if (cloneCtx && typeof cloneCtx.drawImage === 'function') {
+                cloneCtx.drawImage(this, 0, 0);
+                const px = cloneCtx.getImageData(0, 0, 1, 1);
+                if (px && px.data && px.data.length >= 4) {
+                  px.data[0] = px.data[0] ^ ((hostSeed & 3) || 1);
+                  cloneCtx.putImageData(px, 0, 0);
+                }
+                dispatchFingerprintEvent('canvas', 'canvas_readback_hardened', `Perturbed Canvas toDataURL hash on ${currentHostname || 'page'}`);
+                return origToDataURL.apply(clone, arguments);
+              }
+            } catch (err) {}
+          }
+          return origToDataURL.apply(this, arguments);
+        };
+      }
+    } catch (e) {}
+  }
+
   // Receive configuration updates from isolated-world engine.js
   window.addEventListener('__bc_config_sync', (e) => {
     try {
@@ -731,6 +873,7 @@
         installWebRtcShield();
         installNetworkExfiltrationGuard();
         installLinkTargetGuard();
+        installAntiFingerprintShield();
       }
     } catch (err) {}
   });
@@ -741,5 +884,6 @@
     installWebRtcShield();
     installNetworkExfiltrationGuard();
     installLinkTargetGuard();
+    installAntiFingerprintShield();
   }
 })();
