@@ -265,6 +265,17 @@
 
           <div class="row">
             <div class="row-meta">
+              <span class="row-title">Anti-Fingerprinting &amp; Hardware Surface Shield</span>
+              <span class="row-desc">Normalizes navigator hardwareConcurrency/deviceMemory entropy, masks WebGL vendor/renderer metadata, perturbs cross-site Canvas readback hashes, and blocks third-party ping beacons (Rule #2501).</span>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="opt-anti-fingerprint">
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="row">
+            <div class="row-meta">
               <span class="row-title">Phishing & Homoglyph Spoof Shield</span>
               <span class="row-desc">Detects deceptive Punycode IDNs, mixed-script Cyrillic/Greek homoglyphs, and brand typosquatting, rendering an active security barrier.</span>
             </div>
@@ -516,6 +527,7 @@
                   <option value="formDlp">Upload/Paste DLP</option>
                   <option value="riskyDownload">Risky Downloads</option>
                   <option value="linkShield">Link &amp; Tabnabbing Guard</option>
+                  <option value="fingerprintShield">Anti-Fingerprinting</option>
                   <option value="phishing">Phishing Spoofs</option>
                   <option value="policySync">Fleet Policy Sync</option>
                   <option value="posture">Posture &amp; Drift</option>
