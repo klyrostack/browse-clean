@@ -37,6 +37,7 @@
     linkSafetyShield: true,
     antiClickjacking: false,
     antiFingerprintShield: false,
+    sensorLockdownShield: false,
     dlpEnforcementMode: 'block',
     dlpCustomPatterns: [],
     whitelistedDomains: []
@@ -848,6 +849,118 @@
     } catch (e) {}
   }
 
+  function shouldEnforceSensorLockdown() {
+    return state.active && state.sensorLockdownShield && !isHostWhitelisted();
+  }
+
+  function makeSensorDeniedError(message) {
+    if (typeof DOMException === 'function') {
+      return new DOMException(message, 'NotAllowedError');
+    }
+    const err = new Error(message);
+    err.name = 'NotAllowedError';
+    return err;
+  }
+
+  function dispatchSensorEvent(action, details) {
+    try {
+      window.dispatchEvent(new CustomEvent('__bc_sensor_shield_event', {
+        detail: JSON.stringify({ action, details })
+      }));
+    } catch (e) {}
+  }
+
+  function installSensorLockdownShield() {
+    if (window.__bc_sensor_lockdown_active || !shouldEnforceSensorLockdown()) return;
+    window.__bc_sensor_lockdown_active = true;
+
+    const nav = typeof navigator !== 'undefined' ? navigator : null;
+    if (!nav) return;
+
+    // 1. Geolocation API guard
+    try {
+      if (nav.geolocation) {
+        const geo = nav.geolocation;
+        if (typeof geo.getCurrentPosition === 'function') {
+          const origGetPos = geo.getCurrentPosition.bind(geo);
+          geo.getCurrentPosition = function (_success, errorCb) {
+            if (shouldEnforceSensorLockdown()) {
+              dispatchSensorEvent('geolocation_blocked', `Blocked Geolocation API probe on ${currentHostname || 'page'}`);
+              if (typeof errorCb === 'function') {
+                errorCb({ code: 1, message: 'BrowseClean Sensor Lockdown blocked Geolocation access' });
+              }
+              return;
+            }
+            return origGetPos.apply(this, arguments);
+          };
+        }
+        if (typeof geo.watchPosition === 'function') {
+          const origWatchPos = geo.watchPosition.bind(geo);
+          geo.watchPosition = function (_success, errorCb) {
+            if (shouldEnforceSensorLockdown()) {
+              dispatchSensorEvent('geolocation_blocked', `Blocked Geolocation watchPosition probe on ${currentHostname || 'page'}`);
+              if (typeof errorCb === 'function') {
+                errorCb({ code: 1, message: 'BrowseClean Sensor Lockdown blocked Geolocation tracking' });
+              }
+              return 0;
+            }
+            return origWatchPos.apply(this, arguments);
+          };
+        }
+      }
+    } catch (e) {}
+
+    // 2. Camera, Microphone & Display-Capture guard (exempts approved conferencing suites)
+    try {
+      if (nav.mediaDevices) {
+        const md = nav.mediaDevices;
+        if (typeof md.getUserMedia === 'function') {
+          const origGetUserMedia = md.getUserMedia.bind(md);
+          md.getUserMedia = function () {
+            if (shouldEnforceSensorLockdown() && !isConferencingHost()) {
+              dispatchSensorEvent('media_capture_blocked', `Blocked camera/microphone capture request on ${currentHostname || 'page'}`);
+              return Promise.reject(makeSensorDeniedError('BrowseClean Sensor Lockdown blocked Camera/Microphone access'));
+            }
+            return origGetUserMedia.apply(this, arguments);
+          };
+        }
+        if (typeof md.getDisplayMedia === 'function') {
+          const origGetDisplayMedia = md.getDisplayMedia.bind(md);
+          md.getDisplayMedia = function () {
+            if (shouldEnforceSensorLockdown() && !isConferencingHost()) {
+              dispatchSensorEvent('display_capture_blocked', `Blocked screen-capture request on ${currentHostname || 'page'}`);
+              return Promise.reject(makeSensorDeniedError('BrowseClean Sensor Lockdown blocked Screen Capture access'));
+            }
+            return origGetDisplayMedia.apply(this, arguments);
+          };
+        }
+      }
+    } catch (e) {}
+
+    // 3. Hardware Peripheral Pickers (WebUSB, WebBluetooth, WebSerial, WebHID)
+    const peripheralGuards = [
+      { key: 'usb', method: 'requestDevice', action: 'webusb_blocked', label: 'WebUSB device enumeration' },
+      { key: 'bluetooth', method: 'requestDevice', action: 'webbluetooth_blocked', label: 'WebBluetooth device pairing' },
+      { key: 'serial', method: 'requestPort', action: 'webserial_blocked', label: 'WebSerial hardware port' },
+      { key: 'hid', method: 'requestDevice', action: 'webhid_blocked', label: 'WebHID input device access' }
+    ];
+    peripheralGuards.forEach(({ key, method, action, label }) => {
+      try {
+        const apiObj = nav[key];
+        if (apiObj && typeof apiObj[method] === 'function') {
+          const origFn = apiObj[method].bind(apiObj);
+          apiObj[method] = function () {
+            if (shouldEnforceSensorLockdown()) {
+              dispatchSensorEvent(action, `Blocked ${label} on ${currentHostname || 'page'}`);
+              return Promise.reject(makeSensorDeniedError(`BrowseClean Sensor Lockdown blocked ${label}`));
+            }
+            return origFn.apply(this, arguments);
+          };
+        }
+      } catch (e) {}
+    });
+  }
+
   // Receive configuration updates from isolated-world engine.js
   window.addEventListener('__bc_config_sync', (e) => {
     try {
@@ -874,6 +987,7 @@
         installNetworkExfiltrationGuard();
         installLinkTargetGuard();
         installAntiFingerprintShield();
+        installSensorLockdownShield();
       }
     } catch (err) {}
   });
@@ -885,5 +999,6 @@
     installNetworkExfiltrationGuard();
     installLinkTargetGuard();
     installAntiFingerprintShield();
+    installSensorLockdownShield();
   }
 })();
