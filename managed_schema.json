@@ -225,6 +225,11 @@
       "description": "Normalize navigator hardwareConcurrency/deviceMemory entropy, mask WebGL vendor/renderer strings, perturb cross-site Canvas readback hashes, and block third-party ping beacons via declarativeNetRequest (Rule #2501).",
       "type": "boolean"
     },
+    "sensorLockdownShield": {
+      "title": "Zero-Trust Sensor, Peripheral & Permissions-Policy Lockdown",
+      "description": "Enforce socket-layer Permissions-Policy hardware lockdown headers (Rule #2601) and guard Geolocation, Camera/Microphone/DisplayCapture, WebUSB, WebBluetooth, WebSerial, and WebHID APIs on untrusted origins (exempting whitelisted and approved conferencing suites).",
+      "type": "boolean"
+    },
     "blockRiskyDownloads": {
       "title": "Block High-Risk Executable & Key Downloads",
       "description": "Enforce socket-layer declarativeNetRequest blocking and anchor intercept for high-risk executables, scripts, installers, and private key files (.exe, .msi, .ps1, .pem, .key, .pfx).",
