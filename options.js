@@ -158,6 +158,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const optAntiClickjacking = document.getElementById('opt-anti-clickjacking');
   const optLinkSafety = document.getElementById('opt-link-safety');
   const optAntiFingerprint = document.getElementById('opt-anti-fingerprint');
+  const optSensorLockdown = document.getElementById('opt-sensor-lockdown');
   const dnrRuleCountVal = document.getElementById('dnrRuleCountVal');
   const dnrStatusVal = document.getElementById('dnrStatusVal');
   const dnrCspModeVal = document.getElementById('dnrCspModeVal');
@@ -235,6 +236,7 @@ document.addEventListener('DOMContentLoaded', () => {
     antiClickjacking: optAntiClickjacking,
     linkSafetyShield: optLinkSafety,
     antiFingerprintShield: optAntiFingerprint,
+    sensorLockdownShield: optSensorLockdown,
     blockRiskyDownloads: optRiskyDownloads,
     postureMonitoring: optPostureMonitoring,
     autoHealDrift: optAutoHealDrift,
@@ -262,6 +264,7 @@ document.addEventListener('DOMContentLoaded', () => {
     'antiClickjacking',
     'linkSafetyShield',
     'antiFingerprintShield',
+    'sensorLockdownShield',
     'blockRiskyDownloads',
     'postureMonitoring',
     'autoHealDrift',
@@ -284,7 +287,7 @@ document.addEventListener('DOMContentLoaded', () => {
     'webAuthnAdminLock', 'declarativeSupplyChain', 'dynamicCspHardening', 'cspMode',
     'stripCrossSiteHeaders', 'referrerSanitizeMode',
     'antiClickjacking', 'linkSafetyShield',
-    'antiFingerprintShield',
+    'antiFingerprintShield', 'sensorLockdownShield',
     'blockRiskyDownloads', 'riskyDownloadExtensions',
     'fleetPolicySync', 'fleetPolicyUrl', 'fleetPolicyPublicKeyJwk', 'fleetPolicySyncMinutes',
     'blockedScriptDomains', 'blockedNavigationDomains', 'cspExemptDomains'
@@ -350,6 +353,7 @@ document.addEventListener('DOMContentLoaded', () => {
     antiClickjacking: false,
     linkSafetyShield: true,
     antiFingerprintShield: false,
+    sensorLockdownShield: false,
     blockRiskyDownloads: false,
     riskyDownloadExtensions: [],
     fleetPolicySync: false,
@@ -521,7 +525,7 @@ document.addEventListener('DOMContentLoaded', () => {
         );
       } else if (key === 'siemForwarding') {
         loadSiemDiagnostics();
-      } else if (key === 'declarativeSupplyChain' || key === 'dynamicCspHardening' || key === 'stripCrossSiteHeaders' || key === 'antiClickjacking' || key === 'antiFingerprintShield' || key === 'blockRiskyDownloads') {
+      } else if (key === 'declarativeSupplyChain' || key === 'dynamicCspHardening' || key === 'stripCrossSiteHeaders' || key === 'antiClickjacking' || key === 'antiFingerprintShield' || key === 'sensorLockdownShield' || key === 'blockRiskyDownloads') {
         setTimeout(loadDeclarativeDiagnostics, 150);
       } else if (key === 'postureMonitoring' || key === 'autoHealDrift' || key === 'streamPostureToSiem') {
         setTimeout(loadPostureDiagnostics, 150);
@@ -1734,6 +1738,7 @@ document.addEventListener('DOMContentLoaded', () => {
       webAuthnAdminLock: false,
       antiClickjacking: false,
       antiFingerprintShield: false,
+      sensorLockdownShield: false,
       blockRiskyDownloads: false,
       fleetPolicySync: false
     };
@@ -3151,6 +3156,7 @@ document.addEventListener('DOMContentLoaded', () => {
           const downloadShieldCount = diag.downloadShieldRuleCount || 0;
           const clickjackingShieldCount = diag.clickjackingShieldRuleCount || 0;
           const fingerprintShieldCount = diag.fingerprintShieldRuleCount || 0;
+          const sensorLockdownCount = diag.sensorLockdownRuleCount || 0;
           const cspExemptCount = diag.cspExemptCount || 0;
           const cspRuleCount = rules.filter(r => r.id === 2100).length;
 
@@ -3161,6 +3167,7 @@ document.addEventListener('DOMContentLoaded', () => {
             else if (r.id === 2301) scope = 'Risky Download Guard';
             else if (r.id === 2401) scope = 'Anti-Clickjacking Frame Shield';
             else if (r.id === 2501) scope = 'Anti-Fingerprinting Beacon Block';
+            else if (r.id === 2601) scope = 'Permissions-Policy Sensor Lockdown';
             else if (r.id >= 4000) scope = 'Navigation/SaaS Block';
             else if (r.id >= 3000) scope = 'Custom Script Block';
             const filterExpr = (r.condition && (r.condition.urlFilter || r.condition.regexFilter)) || '*';
@@ -3183,6 +3190,7 @@ document.addEventListener('DOMContentLoaded', () => {
                   ' | Download Shield Rules: ', { strong: String(downloadShieldCount) },
                   ' | Clickjacking Shield Rules: ', { strong: String(clickjackingShieldCount) },
                   ' | Anti-Fingerprinting Rules: ', { strong: String(fingerprintShieldCount) },
+                  ' | Sensor Lockdown Rules: ', { strong: String(sensorLockdownCount) },
                   ' | CSP Rules: ', { strong: String(cspRuleCount) },
                   ` (${diag.cspMode}, ${cspExemptCount} exempt)`
                 ]
