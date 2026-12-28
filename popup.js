@@ -38,6 +38,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const toggleHeaderSanitization = document.getElementById('toggleHeaderSanitization');
   const toggleRiskyDownloads = document.getElementById('toggleRiskyDownloads');
   const toggleFingerprintShield = document.getElementById('toggleFingerprintShield');
+  const toggleSensorLockdown = document.getElementById('toggleSensorLockdown');
   const enterpriseBanner = document.getElementById('enterpriseBanner');
   const lockdownBanner = document.getElementById('lockdownBanner');
   const lockdownBannerText = document.getElementById('lockdownBannerText');
@@ -54,7 +55,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     'dynamicCspHardening',
     'stripCrossSiteHeaders',
     'blockRiskyDownloads',
-    'antiFingerprintShield'
+    'antiFingerprintShield',
+    'sensorLockdownShield'
   ]);
 
   const toggleMap = {
@@ -79,6 +81,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     stripCrossSiteHeaders: toggleHeaderSanitization,
     blockRiskyDownloads: toggleRiskyDownloads,
     antiFingerprintShield: toggleFingerprintShield,
+    sensorLockdownShield: toggleSensorLockdown,
     restoreScroll: toggleScroll,
     stopAutoplay: toggleAutoplay,
     blockSurveys: toggleSurveys,
@@ -117,6 +120,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     referrerSanitizeMode: 'cross_origin_strip',
     blockRiskyDownloads: false,
     antiFingerprintShield: false,
+    sensorLockdownShield: false,
     riskyDownloadExtensions: [],
     strictLockdownMode: false,
     autoLockdownOnCriticalThreat: false,
