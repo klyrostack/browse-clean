@@ -47,6 +47,7 @@ const DEFAULT_SETTINGS = {
   antiClickjacking: false,
   linkSafetyShield: true,
   antiFingerprintShield: false,
+  sensorLockdownShield: false,
   blockRiskyDownloads: false,
   riskyDownloadExtensions: [],
   fleetPolicySync: false,
@@ -125,7 +126,7 @@ const FLEET_POLICY_ALLOWED_KEYS = [
   'webAuthnAdminLock', 'declarativeSupplyChain', 'dynamicCspHardening', 'cspMode',
   'stripCrossSiteHeaders', 'referrerSanitizeMode',
   'antiClickjacking', 'linkSafetyShield',
-  'antiFingerprintShield',
+  'antiFingerprintShield', 'sensorLockdownShield',
   'blockRiskyDownloads', 'riskyDownloadExtensions',
   'blockedScriptDomains', 'blockedNavigationDomains', 'cspExemptDomains', 'whitelistedDomains'
 ];
@@ -197,6 +198,7 @@ const LOCKDOWN_HARDENED_POLICY = {
   antiClickjacking: true,
   linkSafetyShield: true,
   antiFingerprintShield: true,
+  sensorLockdownShield: true,
   blockRiskyDownloads: true
 };
 
@@ -318,7 +320,7 @@ const SUPPLY_CHAIN_BLOCK_PATTERNS = [
   { id: 2010, pattern: '||inspectlet.com^', label: 'Inspectlet Form Logger' }
 ];
 
-const DNR_RULE_IDS = [2001, 2002, 2003, 2004, 2005, 2006, 2007, 2008, 2009, 2010, 2100, 2201, 2202, 2301, 2401, 2501];
+const DNR_RULE_IDS = [2001, 2002, 2003, 2004, 2005, 2006, 2007, 2008, 2009, 2010, 2100, 2201, 2202, 2301, 2401, 2501, 2601];
 const DEFAULT_RISKY_DOWNLOAD_EXTENSIONS = [
   'exe', 'msi', 'bat', 'cmd', 'ps1', 'vbs', 'hta', 'scr',
   'dmg', 'pkg', 'iso', 'sh', 'pem', 'key', 'p12', 'pfx', 'kdbx'
@@ -410,6 +412,7 @@ function syncDeclarativeSupplyChainRules(settings, whitelistedDomains, logPolicy
     referrerSanitizeMode: settings.referrerSanitizeMode || 'cross_origin_strip',
     antiClickjacking: !!settings.antiClickjacking,
     antiFingerprintShield: !!settings.antiFingerprintShield,
+    sensorLockdownShield: !!settings.sensorLockdownShield,
     blockRiskyDownloads: !!settings.blockRiskyDownloads,
     riskyDownloadExts: riskyDownloadExts.slice().sort(),
     whitelist: whitelist.slice().sort(),
@@ -642,6 +645,35 @@ function syncDeclarativeSupplyChainRules(settings, whitelistedDomains, logPolicy
     });
   }
 
+  // 9. Sensor, Peripheral & Permissions-Policy Hardware Lockdown (ID 2601)
+  if (settings.sensorLockdownShield) {
+    const conferencingHosts = ['meet.google.com', 'zoom.us', 'teams.microsoft.com', 'webex.com', 'slack.com', 'discord.com', 'chime.aws'];
+    const sensorExclusions = Array.from(new Set([...whitelist, ...cspExempt, ...conferencingHosts]));
+    const sensorCondition = {
+      urlFilter: '|http',
+      resourceTypes: ['main_frame', 'sub_frame'],
+      excludedRequestDomains: sensorExclusions
+    };
+    if (whitelist.length > 0) {
+      sensorCondition.excludedInitiatorDomains = whitelist;
+    }
+    newRules.push({
+      id: 2601,
+      priority: 2,
+      action: {
+        type: 'modifyHeaders',
+        responseHeaders: [
+          {
+            header: 'Permissions-Policy',
+            operation: 'append',
+            value: 'geolocation=(), microphone=(), camera=(), usb=(), bluetooth=(), serial=(), hid=(), payment=(), display-capture=()'
+          }
+        ]
+      },
+      condition: sensorCondition
+    });
+  }
+
   dnrSyncQueue = dnrSyncQueue.then(() => new Promise((resolve) => {
     chrome.declarativeNetRequest.getDynamicRules((existingRules) => {
       const existingIds = Array.isArray(existingRules) ? existingRules.map(r => r.id) : [];
@@ -714,6 +746,9 @@ if (chrome.declarativeNetRequest && chrome.declarativeNetRequest.onRuleMatchedDe
     } else if (ruleId === 2501) {
       action = 'ping_telemetry_blocked';
       details = `Blocked third-party ping/csp_report tracking beacon (${host})`;
+    } else if (ruleId === 2601) {
+      action = 'permissions_policy_enforced';
+      details = `Enforced Permissions-Policy hardware/sensor lockdown header (${host})`;
     } else if (matched) {
       details = `Blocked ${matched.label} (${matched.pattern})`;
     }
@@ -750,6 +785,9 @@ function computeExpectedDnrRuleIds(settings) {
   }
   if (settings.antiFingerprintShield) {
     ids.push(2501);
+  }
+  if (settings.sensorLockdownShield) {
+    ids.push(2601);
   }
   return ids;
 }
@@ -1270,6 +1308,7 @@ const SIEM_NAME_MAP = {
   riskyDownload: 'Enterprise Risky Download Guard',
   linkShield: 'Deceptive Link & Tabnabbing Guard',
   fingerprintShield: 'Anti-Fingerprinting & Hardware Shield',
+  sensorShield: 'Sensor, Peripheral & Permissions-Policy Lockdown',
   posture: 'Endpoint Posture & Policy Drift Monitor',
   policySync: 'Signed Fleet Policy Verification',
   lockdown: 'Zero-Trust Endpoint Lockdown Shield',
@@ -1283,6 +1322,7 @@ const SIEM_SEVERITY_MAP = {
   riskyDownload: 8,
   linkShield: 8,
   fingerprintShield: 6,
+  sensorShield: 7,
   antiTamper: 7,
   adminAuth: 8,
   policySync: 6,
@@ -1303,6 +1343,7 @@ function formatAsEcs(entry) {
     riskyDownload: { category: ['file', 'malware', 'security'], type: ['creation', 'denied'], risk: 88, severity: 4 },
     linkShield: { category: ['network', 'threat'], type: ['connection', 'denied'], risk: 85, severity: 4 },
     fingerprintShield: { category: ['network', 'privacy'], type: ['denied'], risk: 65, severity: 3 },
+    sensorShield: { category: ['host', 'privacy'], type: ['denied'], risk: 75, severity: 3 },
     webRtc: { category: ['network', 'security'], type: ['connection', 'denied'], risk: 75, severity: 3 },
     phishing: { category: ['network', 'threat'], type: ['malware', 'denied'], risk: 95, severity: 5 },
     clipboardDlp: { category: ['data', 'security'], type: ['exfiltration', 'denied'], risk: 70, severity: 3 },
@@ -2650,6 +2691,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const downloadShieldRuleCount = list.filter(r => r.id === 2301).length;
         const clickjackingShieldRuleCount = list.filter(r => r.id === 2401).length;
         const fingerprintShieldRuleCount = list.filter(r => r.id === 2501).length;
+        const sensorLockdownRuleCount = list.filter(r => r.id === 2601).length;
         const cspExemptCount = normalizeDomainList(settings.cspExemptDomains, MAX_CUSTOM_DNR_RULES_PER_LIST).length;
 
         sendResponse({
@@ -2666,6 +2708,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           antiClickjackingEnabled: !!settings.antiClickjacking,
           fingerprintShieldRuleCount: fingerprintShieldRuleCount,
           antiFingerprintShieldEnabled: !!settings.antiFingerprintShield,
+          sensorLockdownRuleCount: sensorLockdownRuleCount,
+          sensorLockdownEnabled: !!settings.sensorLockdownShield,
           cspExemptCount: cspExemptCount,
           supplyChainBlocked: !!settings.declarativeSupplyChain || customScriptRuleCount > 0 || blockedNavigationRuleCount > 0,
           cspHardened: !!settings.dynamicCspHardening,
