@@ -98,6 +98,7 @@ test.describe('BrowseClean MV3 Extension E2E', () => {
     await expect(page.locator('#opt-anti-clickjacking')).toBeAttached();
     await expect(page.locator('#opt-link-safety')).toBeChecked();
     await expect(page.locator('#opt-anti-fingerprint')).toBeAttached();
+    await expect(page.locator('#opt-sensor-lockdown')).toBeAttached();
     await page.locator('.nav-link[data-tab="backup"]').click();
     await expect(page.locator('#runPostureCheckBtn')).toBeVisible();
     await page.locator('#runPostureCheckBtn').click();
@@ -153,6 +154,7 @@ test.describe('BrowseClean MV3 Extension E2E', () => {
     await expect(page.locator('#opt-anti-clickjacking')).toBeAttached();
     await expect(page.locator('#opt-link-safety')).toBeChecked();
     await expect(page.locator('#opt-anti-fingerprint')).toBeAttached();
+    await expect(page.locator('#opt-sensor-lockdown')).toBeAttached();
     await page.locator('.nav-link[data-tab="backup"]').click();
     await page.locator('#auditDnrBtn').click();
     await expect(page.locator('#dnrAuditResultBox')).toContainText('Declarative Net Request Engine Verified');
@@ -199,6 +201,7 @@ test.describe('BrowseClean MV3 Extension E2E', () => {
       await expect(page.locator('#dnrAuditResultBox')).toContainText('Rule #2301 (Risky Download Guard)');
       await expect(page.locator('#dnrAuditResultBox')).toContainText('Rule #2401 (Anti-Clickjacking Frame Shield)');
       await expect(page.locator('#dnrAuditResultBox')).toContainText('Rule #2501 (Anti-Fingerprinting Beacon Block)');
+      await expect(page.locator('#dnrAuditResultBox')).toContainText('Rule #2601 (Permissions-Policy Sensor Lockdown)');
 
       const popupPage = await context.newPage();
       await popupPage.goto(`chrome-extension://${extensionId}/popup.html`, { waitUntil: 'domcontentloaded' });
@@ -207,6 +210,8 @@ test.describe('BrowseClean MV3 Extension E2E', () => {
       await expect(popupPage.locator('#toggleRiskyDownloads')).toBeChecked();
       await expect(popupPage.locator('#toggleFingerprintShield')).toBeDisabled();
       await expect(popupPage.locator('#toggleFingerprintShield')).toBeChecked();
+      await expect(popupPage.locator('#toggleSensorLockdown')).toBeDisabled();
+      await expect(popupPage.locator('#toggleSensorLockdown')).toBeChecked();
       await popupPage.close();
 
       await page.locator('#toggleLockdownBtn').click();
