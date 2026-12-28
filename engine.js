@@ -61,6 +61,7 @@
     antiClickjacking: false,
     linkSafetyShield: true,
     antiFingerprintShield: false,
+    sensorLockdownShield: false,
     strictLockdownMode: false,
     whitelistedDomains: [],
     customSelectors: []
@@ -1727,6 +1728,7 @@
           linkSafetyShield: !!config.linkSafetyShield,
           antiClickjacking: !!config.antiClickjacking,
           antiFingerprintShield: !!config.antiFingerprintShield,
+          sensorLockdownShield: !!config.sensorLockdownShield,
           dlpEnforcementMode: config.dlpEnforcementMode || 'block',
           dlpCustomPatterns: Array.isArray(config.dlpCustomPatterns) ? config.dlpCustomPatterns : [],
           whitelistedDomains: Array.isArray(config.whitelistedDomains) ? config.whitelistedDomains : []
@@ -1901,6 +1903,22 @@
       blockedCount++;
       syncStats();
       logIntervention('fingerprintShield', data.action || 'surface_hardened', data.details || `Normalized browser fingerprint surface on ${currentHostname || 'page'}`);
+    } catch (err) {}
+  });
+
+  // Intercept Sensor, Peripheral & Hardware Lockdown events from MAIN world
+  window.addEventListener('__bc_sensor_shield_event', (e) => {
+    try {
+      const data = typeof e.detail === 'string' ? JSON.parse(e.detail) : e.detail;
+      if (!data) return;
+      blockedCount++;
+      syncStats();
+      logIntervention('sensorShield', data.action || 'sensor_access_blocked', data.details || `Blocked hardware/sensor API probe on ${currentHostname || 'page'}`);
+      showDlpToast(
+        'BrowseClean Shield: Hardware Sensor Access Blocked',
+        data.details || 'Camera, geolocation, or USB/Bluetooth hardware request blocked by policy.',
+        true
+      );
     } catch (err) {}
   });
 
