@@ -276,6 +276,17 @@
 
           <div class="row">
             <div class="row-meta">
+              <span class="row-title">Sensor, Peripheral &amp; Permissions-Policy Lockdown</span>
+              <span class="row-desc">Enforces socket-layer Permissions-Policy lockdown headers (Rule #2601) and blocks Geolocation, Camera/Microphone, Screen Capture, WebUSB, WebBluetooth, WebSerial, and WebHID probes on untrusted sites.</span>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="opt-sensor-lockdown">
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="row">
+            <div class="row-meta">
               <span class="row-title">Phishing & Homoglyph Spoof Shield</span>
               <span class="row-desc">Detects deceptive Punycode IDNs, mixed-script Cyrillic/Greek homoglyphs, and brand typosquatting, rendering an active security barrier.</span>
             </div>
@@ -528,6 +539,7 @@
                   <option value="riskyDownload">Risky Downloads</option>
                   <option value="linkShield">Link &amp; Tabnabbing Guard</option>
                   <option value="fingerprintShield">Anti-Fingerprinting</option>
+                  <option value="sensorShield">Sensor &amp; Device Lockdown</option>
                   <option value="phishing">Phishing Spoofs</option>
                   <option value="policySync">Fleet Policy Sync</option>
                   <option value="posture">Posture &amp; Drift</option>
